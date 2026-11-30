@@ -402,18 +402,17 @@ where
     })?;
 
     // 3. Stage 2 — enrich into consumer-defined claims.
-    let claims: C = auth
-        .resolver
-        .resolve(token, &minimal)
-        .await
-        .inspect_err(|e| {
-            tracing::warn!(error = %e, "claim resolution failed");
-            let action = match e {
-                AuthError::TokenInactive => "token_inactive",
-                _ => "claim_resolution_failed",
-            };
-            audit.emit_failure(action, &e.to_string(), rejection_status(e));
-        })?;
+    let (parts, body) = request.into_parts();
+    let resolved = auth.resolver.resolve(token, &minimal, &parts).await;
+    request = Request::from_parts(parts, body);
+    let claims: C = resolved.inspect_err(|e| {
+        tracing::warn!(error = %e, "claim resolution failed");
+        let action = match e {
+            AuthError::TokenInactive => "token_inactive",
+            _ => "claim_resolution_failed",
+        };
+        audit.emit_failure(action, &e.to_string(), rejection_status(e));
+    })?;
 
     // Record scope on the parent request span for log correlation. The
     // consumer declares the field; an undeclared one makes this a no-op.
@@ -511,6 +510,7 @@ mod tests {
             &self,
             _token: &str,
             _minimal: &MinimalClaims,
+            _request: &http::request::Parts,
         ) -> Result<OidcClaims, AuthError> {
             Ok(OidcClaims {
                 sub: "test-sub".to_string(),
@@ -572,6 +572,71 @@ mod tests {
             req = req.header(doxa_wire::CSRF_HEADER, "1");
         }
         svc.oneshot(req.body(Body::empty()).unwrap()).await.unwrap()
+    }
+
+    /// Scopes the caller to the tenant named by the `x-scope` request header.
+    struct HeaderScope;
+    #[async_trait]
+    impl ClaimResolver<OidcClaims> for HeaderScope {
+        async fn resolve(
+            &self,
+            _token: &str,
+            _minimal: &MinimalClaims,
+            request: &http::request::Parts,
+        ) -> Result<OidcClaims, AuthError> {
+            let scope = request
+                .headers
+                .get("x-scope")
+                .and_then(|v| v.to_str().ok())
+                .ok_or(AuthError::Forbidden)?;
+            Ok(OidcClaims {
+                sub: "test-sub".to_string(),
+                scope: Some(scope.to_owned()),
+                roles: Vec::new(),
+            })
+        }
+    }
+
+    fn header_scoped() -> Arc<AuthState<(), OidcClaims>> {
+        Arc::new(AuthState {
+            validator: Arc::new(StubValidator { accept: "good" }),
+            resolver: Arc::new(HeaderScope),
+            policy: Box::new(StubPolicy),
+            #[cfg(feature = "audit")]
+            audit: None,
+        })
+    }
+
+    #[tokio::test]
+    async fn the_resolver_reads_the_request() {
+        let svc = build_service(header_scoped(), |req| {
+            let ctx = req.extensions().get::<CapabilityContext>().expect("set");
+            assert_eq!(ctx.tenant_id.as_deref(), Some("tenant-2"));
+            Response::builder().body(Body::empty()).unwrap()
+        });
+        let req = Request::builder()
+            .uri("/x")
+            .header("authorization", "Bearer good")
+            .header("x-scope", "tenant-2")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(svc.oneshot(req).await.unwrap().status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn a_resolver_refusal_answers_with_its_status() {
+        let svc = build_service(header_scoped(), |_req| {
+            Response::builder().body(Body::empty()).unwrap()
+        });
+        let req = Request::builder()
+            .uri("/x")
+            .header("authorization", "Bearer good")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            svc.oneshot(req).await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
     }
 
     /// Either admin tier is the app's layer's call, whatever the token's roles say.

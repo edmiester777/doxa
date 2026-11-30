@@ -155,6 +155,7 @@ impl doxa::auth::ClaimResolver<MyClaims> for StubResolver {
         &self,
         _token: &str,
         _minimal: &doxa::auth::MinimalClaims,
+        _request: &axum::http::request::Parts,
     ) -> Result<MyClaims, doxa::policy::AuthError> {
         Ok(MyClaims {
             sub: "user-1".into(),

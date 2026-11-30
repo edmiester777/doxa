@@ -101,7 +101,12 @@ where
     C::Error: Into<AuthError>,
 {
     #[tracing::instrument(skip_all, name = "token_introspect")]
-    async fn resolve(&self, token: &str, minimal: &MinimalClaims) -> Result<C, AuthError> {
+    async fn resolve(
+        &self,
+        token: &str,
+        minimal: &MinimalClaims,
+        _request: &http::request::Parts,
+    ) -> Result<C, AuthError> {
         let now = unix_now();
         let key = ClaimCache::key(token);
         let hit = self.cache.as_ref().and_then(|cache| cache.get(&key, now));
@@ -353,8 +358,12 @@ mod tests {
             token: &str,
         ) -> Result<OidcClaims, AuthError> {
             let minimal = MinimalClaims::default();
-            let _: Result<OidcClaims, _> = introspector.resolve(token, &minimal).await;
-            introspector.resolve(token, &minimal).await
+            let _: Result<OidcClaims, _> = introspector
+                .resolve(token, &minimal, &http::Request::new(()).into_parts().0)
+                .await;
+            introspector
+                .resolve(token, &minimal, &http::Request::new(()).into_parts().0)
+                .await
         }
 
         fn hits(hits: &Hits, token: &str) -> usize {
