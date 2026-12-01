@@ -213,15 +213,20 @@ mod tests {
             name: "linked.read",
             ..ANY
         };
+        const SHARED: Capability = Capability {
+            name: "shared.read",
+            ..ANY
+        };
 
         inventory::submit! { Serving("app") }
-        inventory::submit! { Declared { package: "app", capability: &OURS } }
-        inventory::submit! { Declared { package: "types-of-another-app", capability: &LINKED } }
+        inventory::submit! { Declared { package: Some("app"), capability: &OURS } }
+        inventory::submit! { Declared { package: Some("another-app"), capability: &LINKED } }
+        inventory::submit! { Declared { package: None, capability: &SHARED } }
 
         #[test]
-        fn the_catalog_keeps_only_the_linked_services_capabilities() {
+        fn the_catalog_drops_only_another_services_capabilities() {
             let names: Vec<_> = capabilities().iter().map(|c| c.name).collect();
-            assert_eq!(names, ["ours.read"]);
+            assert_eq!(names, ["ours.read", "shared.read"]);
         }
     }
 
@@ -242,8 +247,9 @@ mod tests {
 #[cfg(feature = "catalog")]
 #[doc(hidden)]
 pub struct Declared {
-    /// `[package.metadata.doxa] service`, else the declaring package.
-    pub package: &'static str,
+    /// In an API crate, `[package.metadata.doxa] service`, else the crate's package; elsewhere
+    /// `None`, for a capability any service may use.
+    pub package: Option<&'static str>,
     /// The capability.
     pub capability: &'static Capability,
 }
@@ -259,8 +265,8 @@ pub struct Serving(pub &'static str);
 #[cfg(feature = "catalog")]
 inventory::collect!(Serving);
 
-/// Every `#[capability]` belonging to a service linked into the binary, sorted by name; with no
-/// service linked, every linked one. Another service's types crate linked for its DTOs adds none.
+/// Every linked `#[capability]` outside another service's API crate, sorted by name; with no
+/// service linked, every one.
 #[cfg(feature = "catalog")]
 pub fn capabilities() -> Vec<&'static Capability> {
     let serving: Vec<&str> = inventory::iter::<Serving>
@@ -269,7 +275,7 @@ pub fn capabilities() -> Vec<&'static Capability> {
         .collect();
     let mut all: Vec<&'static Capability> = inventory::iter::<Declared>
         .into_iter()
-        .filter(|d| serving.is_empty() || serving.contains(&d.package))
+        .filter(|d| serving.is_empty() || d.package.is_none_or(|p| serving.contains(&p)))
         .map(|d| d.capability)
         .collect();
     all.sort_unstable_by_key(|cap| cap.name);

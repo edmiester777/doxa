@@ -123,7 +123,7 @@ impl Capable for WidgetsRead {
 
 Use with `doxa-auth`'s `Require<WidgetsRead>` extractor for runtime enforcement + OpenAPI documentation.
 
-`entity_id` also takes the bare word `tenant` — `entity_id = tenant` — for a gate whose resource *is* the caller's partition rather than a named object. With the `catalog` feature (on by default) every declaration registers itself, so `capabilities()` returns the set belonging to the binary's own services, sorted by name, without a hand-maintained list. Another service's types crate, linked for its DTOs, adds none.
+`entity_id` also takes the bare word `tenant` — `entity_id = tenant` — for a gate whose resource *is* the caller's partition rather than a named object. With the `catalog` feature (on by default) every declaration registers itself, so `capabilities()` returns the full set, sorted by name, without a hand-maintained list. Another service's API crate, linked for its DTOs, adds none.
 
 ### Loading the row
 
