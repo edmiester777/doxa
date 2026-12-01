@@ -429,13 +429,27 @@ where
             crate::clock::sleep(left - lead).await;
             let current = this.session().tokens().is_some_and(|t| t.same(&tokens));
             if current && this.0.generation.get() == generation {
-                this.refresh(tokens).await;
+                this.refresh_once(tokens).await;
             }
         });
     }
 
+    /// Refresh now, or join one on the way, so the claims catch up with the issuer; resolves
+    /// with the session that leaves. Without a refresh token it is unchanged.
+    pub async fn refresh(&self) -> Session<C> {
+        if let Session::SignedIn(tokens) = self.session() {
+            if let Some(refresh) = tokens.refresh_token().map(str::to_owned) {
+                self.renew(tokens, &refresh).await;
+            }
+        }
+        while matches!(self.session(), Session::Refreshing(_)) {
+            self.changed().await;
+        }
+        self.session()
+    }
+
     /// Refresh once across tabs: claim it, and back off for an earlier claim.
-    async fn refresh(&self, tokens: Tokens<C>) {
+    async fn refresh_once(&self, tokens: Tokens<C>) {
         let Some(refresh) = tokens.refresh_token().map(str::to_owned) else {
             self.set(Session::Expired);
             return;
@@ -458,9 +472,18 @@ where
                 return;
             }
         }
+        self.renew(tokens, &refresh).await;
+    }
+
+    /// Trade `refresh` for fresh tokens; a failure signs out, unless a sign-out came first.
+    async fn renew(&self, tokens: Tokens<C>, refresh: &str) {
+        // A refresh already rotated `refresh`, or is rotating it; the issuer would refuse it.
+        if !matches!(self.session(), Session::SignedIn(t) if t.same(&tokens)) {
+            return;
+        }
         let generation = self.0.generation.get();
         self.set(Session::Refreshing(tokens.clone()));
-        let result = self.refresh_with(&refresh, Some(&tokens)).await;
+        let result = self.refresh_with(refresh, Some(&tokens)).await;
         if self.0.generation.get() != generation {
             return;
         }
