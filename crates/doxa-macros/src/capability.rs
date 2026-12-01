@@ -176,6 +176,13 @@ pub(crate) fn declare(
     checks: &[CheckArgs],
 ) -> TokenStream {
     let const_name = Ident::new(&format!("_DOXA_CAPABILITY_{marker}"), marker.span());
+    // Only an API crate belongs to a service; a shared library's capabilities serve every one.
+    let package = if doxa_macro_support::Role::current() == doxa_macro_support::Role::Api {
+        let package = crate::role::package();
+        quote!(::core::option::Option::Some(#package))
+    } else {
+        quote!(::core::option::Option::None)
+    };
 
     let check_tokens: Vec<_> = checks
         .iter()
@@ -207,6 +214,8 @@ pub(crate) fn declare(
         }
 
         // For `doxa::policy::capabilities()`; nothing without the `catalog` feature.
-        ::doxa::policy::inventory::submit! { &#const_name }
+        ::doxa::policy::inventory::submit! {
+            ::doxa::policy::capability::Declared { package: #package, capability: &#const_name }
+        }
     }
 }

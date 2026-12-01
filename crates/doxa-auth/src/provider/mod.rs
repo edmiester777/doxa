@@ -97,12 +97,18 @@ pub trait TokenValidator: Send + Sync {
 /// validator. The middleware does not care which strategy is used.
 ///
 /// `token` is forwarded so introspection-based resolvers can pass the bearer
-/// credential to the IdP. Resolvers that do not need it should ignore the
-/// argument.
+/// credential to the IdP. `request` lets a resolver read the request itself,
+/// e.g. a header selecting one of the caller's tenants; off-request callers
+/// pass empty parts.
 #[async_trait]
 pub trait ClaimResolver<C: Claims>: Send + Sync {
     /// Resolve the rich claim set for an already-validated credential.
-    async fn resolve(&self, token: &str, minimal: &MinimalClaims) -> Result<C, AuthError>;
+    async fn resolve(
+        &self,
+        token: &str,
+        minimal: &MinimalClaims,
+        request: &http::request::Parts,
+    ) -> Result<C, AuthError>;
 }
 
 #[cfg(test)]
@@ -132,6 +138,7 @@ mod tests {
             &self,
             _token: &str,
             minimal: &MinimalClaims,
+            _request: &http::request::Parts,
         ) -> Result<OidcClaims, AuthError> {
             Ok(OidcClaims {
                 sub: minimal.sub.clone().unwrap_or_default(),
@@ -153,7 +160,7 @@ mod tests {
         assert_eq!(minimal.sub.as_deref(), Some("user-42"));
 
         let resolved = resolver
-            .resolve("ignored", &minimal)
+            .resolve("ignored", &minimal, &http::Request::new(()).into_parts().0)
             .await
             .expect("resolve");
         assert_eq!(resolved.sub, "user-42");
@@ -164,7 +171,11 @@ mod tests {
     async fn echo_resolver_returns_empty_sub_when_minimal_lacks_one() {
         let resolver = EchoResolver;
         let resolved = resolver
-            .resolve("token", &MinimalClaims::default())
+            .resolve(
+                "token",
+                &MinimalClaims::default(),
+                &http::Request::new(()).into_parts().0,
+            )
             .await
             .expect("resolve");
         assert_eq!(resolved.sub, "");

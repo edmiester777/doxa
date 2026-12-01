@@ -293,7 +293,7 @@ The body is plain `.layer()` calls. `docs = [...]` says what the stack adds to e
 
 ## One state, checked
 
-`#[derive(doxa::State)]` marks the crate's state. Every handler's `State<T>` is checked against it with `FromRef` at compile time, so there's no state type to name on each route. `doxa::app(&state)` and `doxa::spec()` stop with a clear message on a route under no service, two services in one module, or two types claiming one schema name.
+`#[derive(doxa::State)]` marks the crate's state. Every handler's `State<T>` is checked against it with `FromRef` at compile time, so there's no state type to name on each route. `doxa::app(&state)` and `doxa::spec()` stop with a clear message on a route under no service, two services in one module, or two types that its routes reach under one schema name. A linked type no route reaches is never checked.
 
 ## Putting it together
 

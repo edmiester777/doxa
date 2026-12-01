@@ -201,6 +201,35 @@ mod tests {
         checks: &[],
     };
 
+    #[cfg(feature = "catalog")]
+    mod catalog {
+        use super::*;
+
+        const OURS: Capability = Capability {
+            name: "ours.read",
+            ..ANY
+        };
+        const LINKED: Capability = Capability {
+            name: "linked.read",
+            ..ANY
+        };
+        const SHARED: Capability = Capability {
+            name: "shared.read",
+            ..ANY
+        };
+
+        inventory::submit! { Serving("app") }
+        inventory::submit! { Declared { package: Some("app"), capability: &OURS } }
+        inventory::submit! { Declared { package: Some("another-app"), capability: &LINKED } }
+        inventory::submit! { Declared { package: None, capability: &SHARED } }
+
+        #[test]
+        fn the_catalog_drops_only_another_services_capabilities() {
+            let names: Vec<_> = capabilities().iter().map(|c| c.name).collect();
+            assert_eq!(names, ["ours.read", "shared.read"]);
+        }
+    }
+
     #[tokio::test]
     async fn a_tenant_checker_allows_every_check() {
         let checker = TenantUnrestricted;
@@ -214,16 +243,40 @@ mod tests {
     }
 }
 
+/// One `#[capability]`, with the package whose service it belongs to.
 #[cfg(feature = "catalog")]
-inventory::collect!(&'static Capability);
+#[doc(hidden)]
+pub struct Declared {
+    /// In an API crate, `[package.metadata.doxa] service`, else the crate's package; elsewhere
+    /// `None`, for a capability any service may use.
+    pub package: Option<&'static str>,
+    /// The capability.
+    pub capability: &'static Capability,
+}
 
-/// Every capability `#[capability]` declared in the linked binary, sorted by name. A crate that
-/// isn't linked is silently absent.
+#[cfg(feature = "catalog")]
+inventory::collect!(Declared);
+
+/// A package with a `#[service]` linked into the binary.
+#[cfg(feature = "catalog")]
+#[doc(hidden)]
+pub struct Serving(pub &'static str);
+
+#[cfg(feature = "catalog")]
+inventory::collect!(Serving);
+
+/// Every linked `#[capability]` outside another service's API crate, sorted by name; with no
+/// service linked, every one.
 #[cfg(feature = "catalog")]
 pub fn capabilities() -> Vec<&'static Capability> {
-    let mut all: Vec<&'static Capability> = inventory::iter::<&'static Capability>
+    let serving: Vec<&str> = inventory::iter::<Serving>
         .into_iter()
-        .copied()
+        .map(|s| s.0)
+        .collect();
+    let mut all: Vec<&'static Capability> = inventory::iter::<Declared>
+        .into_iter()
+        .filter(|d| serving.is_empty() || d.package.is_none_or(|p| serving.contains(&p)))
+        .map(|d| d.capability)
         .collect();
     all.sort_unstable_by_key(|cap| cap.name);
     all

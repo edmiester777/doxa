@@ -423,6 +423,7 @@ pub fn expand(args: TokenStream, item: TokenStream, client: bool) -> syn::Result
                 ::doxa::__private::schemas::Named {
                     name: <#ident as ::doxa::__private::utoipa::ToSchema>::name,
                     ty: ::core::any::type_name::<#ident>,
+                    schema: <#ident as ::doxa::__private::utoipa::PartialSchema>::schema,
                 }
             }
         }

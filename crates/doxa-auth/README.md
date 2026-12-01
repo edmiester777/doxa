@@ -176,7 +176,7 @@ This is a claim about that door only. An `AuthLayer` with no `AuditLayer` above 
 | `AuthState` | Middleware state (validator + resolver + policy + optional audit) |
 | `AuthLayer` | Tower layer implementing the auth pipeline |
 | `TokenValidator` | Trait for IdP token validation |
-| `ClaimResolver` | Trait for claims resolution |
+| `ClaimResolver` | Trait for claims resolution; sees the request, so it can read headers |
 | `Claims` | Trait for consumer-defined claim types |
 
 ## Features

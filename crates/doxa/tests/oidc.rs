@@ -1,5 +1,5 @@
-//! Sign-in against a fake issuer: redirect, callback, bearer, refresh on the manual clock,
-//! one refresh across tabs, and a failed refresh ending every session.
+//! Sign-in against a fake issuer: redirect, callback, bearer, refresh on the manual clock and
+//! on demand, one refresh across tabs, and a failed refresh ending every session.
 
 use std::future::IntoFuture;
 use std::sync::{Arc, Mutex};
@@ -304,6 +304,53 @@ fn a_tab_signed_in_as_someone_else_keeps_its_own_tokens() {
     let held = |o: &Oidc<Claims>| o.session().tokens().unwrap().access_token().to_owned();
     assert_ne!(held(&second), before, "the second tab signed in as bob");
     assert_eq!(held(&first), before, "ada's tab ignored bob's broadcast");
+}
+
+#[test]
+fn an_asked_for_refresh_lands_at_once_and_reads_the_new_claims() {
+    let _clock = clock::manual();
+    let shared = Shared::default();
+    let (_host, oidc) = signed_in(&shared);
+    shared.lock().unwrap().refresh_sub = Some("bob".to_owned());
+    let Session::SignedIn(tokens) = task::block_on(oidc.refresh()) else {
+        panic!("{:?}", oidc.session())
+    };
+    assert_eq!(shared.lock().unwrap().refreshes, 1);
+    assert_eq!(tokens.access_token(), "a1");
+    let sub = tokens
+        .id_token()
+        .and_then(|id| id.split('.').nth(1))
+        .unwrap();
+    assert_eq!(sub, id_token(None, "bob").split('.').nth(1).unwrap());
+}
+
+#[test]
+fn a_scheduled_refresh_overtaken_by_an_asked_for_one_stands_down() {
+    let clock = clock::manual();
+    let shared = Shared::default();
+    let (_host, oidc) = signed_in(&shared);
+    // The scheduled refresh, inside its claim window.
+    clock.advance(Duration::from_millis(270_100));
+    task::run_until_stalled();
+    assert_eq!(shared.lock().unwrap().refreshes, 0);
+    task::block_on(oidc.refresh());
+    clock.advance(Duration::from_secs(1));
+    task::run_until_stalled();
+    assert_eq!(shared.lock().unwrap().refreshes, 1);
+    assert_eq!(oidc.session().tokens().unwrap().access_token(), "a1");
+}
+
+#[test]
+fn an_asked_for_refresh_while_signed_out_asks_the_issuer_nothing() {
+    let _clock = clock::manual();
+    let shared = Shared::default();
+    service(SERVICE)
+        .layers()
+        .push(transport(issuer(shared.clone())));
+    let oidc = start(&MemoryHost::new(&format!("{APP}/")));
+    task::run_until_stalled();
+    assert!(matches!(task::block_on(oidc.refresh()), Session::SignedOut));
+    assert_eq!(shared.lock().unwrap().refreshes, 0);
 }
 
 #[test]

@@ -30,7 +30,12 @@ where
     C::Error: Into<AuthError>,
 {
     #[tracing::instrument(skip_all, name = "local_jwt_claims")]
-    async fn resolve(&self, _token: &str, minimal: &MinimalClaims) -> Result<C, AuthError> {
+    async fn resolve(
+        &self,
+        _token: &str,
+        minimal: &MinimalClaims,
+        _request: &http::request::Parts,
+    ) -> Result<C, AuthError> {
         let mapped = self.claims.read(&minimal.extra);
         // A missing sub means the validator forwarded no body: a wiring bug, surfaced as a refusal.
         let sub = mapped
@@ -53,6 +58,10 @@ mod tests {
     use serde_json::{json, Value};
 
     use super::*;
+
+    fn parts() -> http::request::Parts {
+        http::Request::new(()).into_parts().0
+    }
 
     fn minimal_with(extra: Value) -> MinimalClaims {
         MinimalClaims {
@@ -107,7 +116,7 @@ mod tests {
             "cognito:groups": ["admin", "viewer"]
         }));
         let claims: OidcClaims = resolver
-            .resolve("ignored", &minimal)
+            .resolve("ignored", &minimal, &parts())
             .await
             .expect("resolved");
         assert_eq!(claims.sub, "cognito-user");
@@ -124,7 +133,7 @@ mod tests {
             extra: HashMap::new(),
         };
         let claims: OidcClaims = resolver
-            .resolve("ignored", &minimal)
+            .resolve("ignored", &minimal, &parts())
             .await
             .expect("resolved");
         assert_eq!(claims.sub, "from-validator");
@@ -134,10 +143,14 @@ mod tests {
     #[tokio::test]
     async fn returns_invalid_token_when_sub_unavailable() {
         let resolver = LocalJwtClaimResolver::default();
-        let err =
-            ClaimResolver::<OidcClaims>::resolve(&resolver, "ignored", &MinimalClaims::default())
-                .await
-                .expect_err("missing");
+        let err = ClaimResolver::<OidcClaims>::resolve(
+            &resolver,
+            "ignored",
+            &MinimalClaims::default(),
+            &parts(),
+        )
+        .await
+        .expect_err("missing");
         assert!(matches!(err, AuthError::InvalidToken(_)));
     }
 
@@ -146,7 +159,7 @@ mod tests {
         let resolver = LocalJwtClaimResolver::default();
         let minimal = minimal_with(json!({ "sub": "u", "tenant_id": "acme" }));
         let claims: Tenanted = resolver
-            .resolve("ignored", &minimal)
+            .resolve("ignored", &minimal, &parts())
             .await
             .expect("resolved");
         assert_eq!((claims.sub.as_str(), claims.tenant.as_str()), ("u", "acme"));
@@ -156,7 +169,7 @@ mod tests {
     async fn a_custom_claim_types_refusal_is_returned() {
         let resolver = LocalJwtClaimResolver::default();
         let minimal = minimal_with(json!({ "sub": "u" }));
-        let err = ClaimResolver::<Tenanted>::resolve(&resolver, "ignored", &minimal)
+        let err = ClaimResolver::<Tenanted>::resolve(&resolver, "ignored", &minimal, &parts())
             .await
             .expect_err("no tenant");
         assert!(matches!(err, AuthError::InvalidToken(m) if m == "no tenant"));
