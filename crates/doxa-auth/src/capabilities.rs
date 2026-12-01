@@ -66,6 +66,7 @@ inventory::submit! {
             handler: "capabilities",
             build,
             doc,
+            reach: Vec::new,
         },
         needed: declared,
     }

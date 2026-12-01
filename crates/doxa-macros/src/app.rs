@@ -91,6 +91,7 @@ pub fn mount(item_fn: &ItemFn, span: &RouteSpan<'_>) -> TokenStream {
                 handler: #handler,
                 build: |state| ::doxa::__private::mount::<_, #key>(::doxa::routes!(#name), state, #span),
                 doc: || ::doxa::__private::describe::<_, #key>(::doxa::routes!(#name)),
+                reach: || ::doxa::__private::reach::<_, #key>(::doxa::routes!(#name)),
             }
         }
     }
@@ -116,6 +117,7 @@ pub fn service(args: TokenStream, item: TokenStream) -> Result<TokenStream> {
     });
     parser.parse2(args)?;
     let name = item.ident.to_string();
+    let package = crate::role::package();
     let layers = match layers {
         Some(stack) => quote!(::core::option::Option::Some(
             ::doxa::__private::stacked::<#stack>()
@@ -136,6 +138,7 @@ pub fn service(args: TokenStream, item: TokenStream) -> Result<TokenStream> {
                     layers: #layers,
                 }
             }
+            ::doxa::__serving!(#package);
         },
     ))
 }

@@ -1,4 +1,12 @@
-//! Two `#[dto]` types under one schema name are refused; a renamed one isn't.
+//! Two `#[dto]` types under one schema name, each reached by a route, stop the app.
+
+use doxa::extract::Json;
+
+#[derive(Clone, doxa::State)]
+struct NoState;
+
+#[doxa::service]
+pub struct Api;
 
 mod query {
     doxa::prelude!();
@@ -16,35 +24,16 @@ mod secrets {
     pub struct Relation {
         pub owner: u32,
     }
-
-    #[dto]
-    #[schema(as = SecretGrant)]
-    pub struct Grant {
-        pub id: u32,
-    }
 }
 
-mod roles {
-    doxa::prelude!();
-
-    #[dto]
-    pub struct Grant {
-        pub role: String,
-    }
+#[doxa::get("/query")]
+async fn query_relation() -> Json<query::Relation> {
+    unimplemented!()
 }
 
-#[test]
-fn a_name_two_types_claim_is_reported_with_both() {
-    assert_eq!(
-        doxa::duplicate_schemas(),
-        [(
-            "Relation".to_owned(),
-            vec![
-                "schema_names::query::Relation",
-                "schema_names::secrets::Relation"
-            ]
-        )]
-    );
+#[doxa::get("/secrets")]
+async fn secret_relation() -> Json<secrets::Relation> {
+    unimplemented!()
 }
 
 #[test]

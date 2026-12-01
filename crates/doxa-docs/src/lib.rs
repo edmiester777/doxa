@@ -245,7 +245,6 @@ pub use problem::{ApiErrorBody, ProblemDetails};
 #[cfg(feature = "proxy")]
 pub use proxy::proxy;
 pub use router_ext::OpenApiRouterExt;
-pub use schemas::duplicate_schemas;
 pub use spa::{Dist, EmbeddedFiles, MountSpaExt, Spa};
 pub use sse::{SseEventMeta, SseStream};
 
@@ -301,7 +300,7 @@ pub mod __private {
     pub use crate::dry_run::AnswerDryRun;
 
     pub use crate::app::{
-        crate_key, describe, mount, stacked, Builtin, Key, Layers, Mount, Resolve, Service,
+        crate_key, describe, mount, reach, stacked, Builtin, Key, Layers, Mount, Resolve, Service,
         StackDocs, Stacked,
     };
 

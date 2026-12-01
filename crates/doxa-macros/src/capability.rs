@@ -176,6 +176,7 @@ pub(crate) fn declare(
     checks: &[CheckArgs],
 ) -> TokenStream {
     let const_name = Ident::new(&format!("_DOXA_CAPABILITY_{marker}"), marker.span());
+    let package = crate::role::package();
 
     let check_tokens: Vec<_> = checks
         .iter()
@@ -207,6 +208,8 @@ pub(crate) fn declare(
         }
 
         // For `doxa::policy::capabilities()`; nothing without the `catalog` feature.
-        ::doxa::policy::inventory::submit! { &#const_name }
+        ::doxa::policy::inventory::submit! {
+            ::doxa::policy::capability::Declared { package: #package, capability: &#const_name }
+        }
     }
 }

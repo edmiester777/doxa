@@ -1238,6 +1238,23 @@ macro_rules! __api_route_key_server {
     ($($tokens:tt)*) => {};
 }
 
+/// `#[service]`'s package, for the capability catalog to keep its own capabilities.
+#[cfg(all(feature = "policy", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __serving {
+    ($package:expr) => {
+        $crate::policy::inventory::submit! { $crate::policy::capability::Serving($package) }
+    };
+}
+
+#[cfg(not(all(feature = "policy", not(target_arch = "wasm32"))))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __serving {
+    ($package:expr) => {};
+}
+
 /// Items, unchanged; lets a macro put one `#[cfg]` on a run of them.
 #[doc(hidden)]
 #[macro_export]

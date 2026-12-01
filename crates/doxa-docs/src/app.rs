@@ -2,7 +2,8 @@
 
 use std::any::Any;
 
-use utoipa::openapi::OpenApi;
+use utoipa::openapi::schema::Schema;
+use utoipa::openapi::{OpenApi, RefOr};
 use utoipa_axum::router::{OpenApiRouter, UtoipaMethodRouter};
 
 use crate::contribution::{apply_contribution, DocumentedLayer, LayerContribution};
@@ -46,6 +47,8 @@ pub struct Mount {
     pub build: fn(&dyn Any) -> Option<Routes>,
     /// The handler's operation and schemas.
     pub doc: fn() -> OpenApi,
+    /// Every component the handler reaches, before a document keeps one per name.
+    pub reach: fn() -> Vec<(String, RefOr<Schema>)>,
 }
 
 inventory::collect!(Mount);
@@ -153,6 +156,15 @@ where
     OpenApiRouter::<S>::default().routes(routes).into_openapi()
 }
 
+/// The components `routes` reach, duplicates kept.
+pub fn reach<S, const K: u64>(routes: UtoipaMethodRouter<S>) -> Vec<(String, RefOr<Schema>)>
+where
+    S: Clone + Send + Sync + 'static,
+    Key<K>: Resolve<S>,
+{
+    routes.0
+}
+
 /// Every linked service with its handlers.
 struct Plan {
     services: Vec<(&'static Service, Vec<&'static Mount>)>,
@@ -217,13 +229,11 @@ impl Plan {
             }
         }
 
-        for (name, types) in crate::schemas::duplicate_schemas() {
-            problems.push(format!(
-                "the schema name `{name}` belongs to {}, and a document keeps only one: rename \
-                 one with `#[schema(as = …)]`",
-                types.join(" and ")
-            ));
-        }
+        problems.extend(
+            crate::schemas::clashes(owned.iter().flatten().copied())
+                .iter()
+                .map(crate::schemas::Clash::describe),
+        );
         if !problems.is_empty() {
             panic!("this app can't start:\n  {}", problems.join("\n  "));
         }
