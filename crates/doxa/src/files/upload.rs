@@ -5,15 +5,18 @@ use axum::extract::{FromRef, FromRequest, Request};
 use axum::http::header::CONTENT_TYPE;
 use futures::{Stream, StreamExt};
 use multer::{Constraints, Field, SizeLimit};
-use object_store::{Attribute, Attributes, ObjectStoreExt, PutMultipartOptions, WriteMultipart};
+use object_store::{
+    Attribute, Attributes, MultipartUpload, ObjectStoreExt, PutMultipartOptions, PutPayload,
+    PutResult, UploadPart, WriteMultipart,
+};
 use sha2::{Digest, Sha256};
 use utoipa::openapi::path::Operation;
 
 use super::stored::{Meta, PendingFile};
-use super::{accepts, store, Bucket, BucketStore, FileError, StoredFile};
+use super::{accepts, largest, limit, store, Bucket, BucketStore, FileError, StoredFile};
 
-/// Room in the body for text fields and part headers beside the file.
-const FORM_SLACK: u64 = 64 << 10;
+/// The most bytes of text parts, names and values together, read before the file.
+const TEXT_MAX: u64 = 64 << 10;
 /// Parts a [`WriteMultipart`] may have in flight at once.
 const IN_FLIGHT: usize = 8;
 
@@ -23,6 +26,7 @@ const IN_FLIGHT: usize = 8;
 pub struct Upload<B> {
     field: Field<'static>,
     bucket: BucketStore<B>,
+    max: u64,
     filename: Option<String>,
     content_type: String,
     text: Vec<(String, String)>,
@@ -57,9 +61,9 @@ impl<B: Bucket> Upload<B> {
         self.put(Some(prefix)).await
     }
 
-    /// Its bytes as they arrive, cut off with [`FileError::TooLarge`] past `B::MAX_BYTES`.
+    /// Its bytes as they arrive, cut off with [`FileError::TooLarge`] past the limit for its type.
     pub fn into_stream(self) -> impl Stream<Item = Result<Bytes, FileError>> + Send {
-        limited::<B>(self.field)
+        limited(self.field, self.max)
     }
 
     /// All of it in memory.
@@ -94,18 +98,13 @@ impl<B: Bucket> Upload<B> {
             other => other?,
         };
 
-        let mut writer = WriteMultipart::new(upload);
+        let mut writer = WriteMultipart::new(Box::new(Aborting(Some(upload))));
         let mut hash = Sha256::new();
         let mut size = 0u64;
-        let mut chunks = std::pin::pin!(limited::<B>(self.field));
+        let mut chunks = std::pin::pin!(limited(self.field, self.max));
         while let Some(chunk) = chunks.next().await {
-            let chunk = match chunk {
-                Ok(chunk) => chunk,
-                Err(e) => return Err(abort(writer, e).await),
-            };
-            if let Err(e) = writer.wait_for_capacity(IN_FLIGHT).await {
-                return Err(abort(writer, e.into()).await);
-            }
+            let chunk = chunk?;
+            writer.wait_for_capacity(IN_FLIGHT).await?;
             hash.update(&chunk);
             size += chunk.len() as u64;
             writer.put(chunk);
@@ -127,40 +126,78 @@ impl<B: Bucket> Upload<B> {
     }
 }
 
-/// `error`, after cancelling the parts already sent.
-async fn abort(writer: WriteMultipart, error: FileError) -> FileError {
-    if let Err(e) = writer.abort().await {
-        tracing::warn!(error = %e, "couldn't abort a failed upload");
+/// A multipart upload aborted on drop unless it completed or was aborted, so a failed or
+/// cancelled store leaves no parts behind.
+#[derive(Debug)]
+struct Aborting(Option<Box<dyn MultipartUpload>>);
+
+impl Aborting {
+    fn live(&mut self) -> &mut Box<dyn MultipartUpload> {
+        self.0.as_mut().expect("the upload has ended")
     }
-    error
 }
 
-/// `field`'s chunks, failing once more than `B::MAX_BYTES` have arrived.
-fn limited<B: Bucket>(
-    field: Field<'static>,
-) -> impl Stream<Item = Result<Bytes, FileError>> + Send {
-    futures::stream::unfold(Some((field, 0u64)), |state| async move {
+#[async_trait::async_trait]
+impl MultipartUpload for Aborting {
+    fn put_part(&mut self, data: PutPayload) -> UploadPart {
+        self.live().put_part(data)
+    }
+
+    async fn complete(&mut self) -> object_store::Result<PutResult> {
+        let done = self.live().complete().await?;
+        self.0 = None;
+        Ok(done)
+    }
+
+    async fn abort(&mut self) -> object_store::Result<()> {
+        match self.0.take() {
+            Some(mut upload) => upload.abort().await,
+            None => Ok(()),
+        }
+    }
+}
+
+impl Drop for Aborting {
+    fn drop(&mut self) {
+        let Some(mut upload) = self.0.take() else {
+            return;
+        };
+        match tokio::runtime::Handle::try_current() {
+            Ok(rt) => {
+                rt.spawn(async move {
+                    if let Err(error) = upload.abort().await {
+                        tracing::warn!(%error, "couldn't abort an unfinished upload");
+                    }
+                });
+            }
+            Err(_) => tracing::warn!("no runtime to abort an unfinished upload"),
+        }
+    }
+}
+
+/// `field`'s chunks, failing once more than `max` bytes have arrived.
+fn limited(field: Field<'static>, max: u64) -> impl Stream<Item = Result<Bytes, FileError>> + Send {
+    futures::stream::unfold(Some((field, 0u64)), move |state| async move {
         let (mut field, seen) = state?;
         match field.chunk().await {
             Ok(Some(chunk)) => {
                 let seen = seen + chunk.len() as u64;
-                if seen > B::MAX_BYTES {
-                    Some((Err(FileError::TooLarge { max: B::MAX_BYTES }), None))
+                if seen > max {
+                    Some((Err(FileError::TooLarge { max }), None))
                 } else {
                     Some((Ok(chunk), Some((field, seen))))
                 }
             }
             Ok(None) => None,
-            Err(e) => Some((Err(read_error::<B>(e)), None)),
+            Err(e) => Some((Err(read_error(e, FileError::TooLarge { max })), None)),
         }
     })
 }
 
-fn read_error<B: Bucket>(e: multer::Error) -> FileError {
+/// `e`, or `over` when it's multer's size limit.
+fn read_error(e: multer::Error, over: FileError) -> FileError {
     match e {
-        multer::Error::StreamSizeExceeded { .. } | multer::Error::FieldSizeExceeded { .. } => {
-            FileError::TooLarge { max: B::MAX_BYTES }
-        }
+        multer::Error::StreamSizeExceeded { .. } | multer::Error::FieldSizeExceeded { .. } => over,
         e => FileError::Multipart(e),
     }
 }
@@ -182,17 +219,39 @@ where
             .unwrap_or_default();
         let boundary = multer::parse_boundary(header)?;
         let limits = Constraints::new()
-            .size_limit(SizeLimit::new().whole_stream(B::MAX_BYTES.saturating_add(FORM_SLACK)));
+            .size_limit(SizeLimit::new().whole_stream(largest::<B>().saturating_add(TEXT_MAX)));
         let mut form = multer::Multipart::with_constraints(
             req.into_body().into_data_stream(),
             boundary,
             limits,
         );
+        let text_over = || FileError::TextTooLarge { max: TEXT_MAX };
         let mut text = Vec::new();
-        while let Some(field) = form.next_field().await.map_err(read_error::<B>)? {
+        let mut text_bytes = 0u64;
+        while let Some(mut field) = form
+            .next_field()
+            .await
+            .map_err(|e| read_error(e, text_over()))?
+        {
             let Some(filename) = field.file_name().map(str::to_owned) else {
                 let name = field.name().unwrap_or_default().to_owned();
-                text.push((name, field.text().await.map_err(read_error::<B>)?));
+                text_bytes += name.len() as u64;
+                if text_bytes > TEXT_MAX {
+                    return Err(text_over());
+                }
+                let mut value = Vec::new();
+                while let Some(chunk) = field
+                    .chunk()
+                    .await
+                    .map_err(|e| read_error(e, text_over()))?
+                {
+                    text_bytes += chunk.len() as u64;
+                    if text_bytes > TEXT_MAX {
+                        return Err(text_over());
+                    }
+                    value.extend_from_slice(&chunk);
+                }
+                text.push((name, String::from_utf8_lossy(&value).into_owned()));
                 continue;
             };
             let content_type = field.content_type().map_or_else(
@@ -203,6 +262,7 @@ where
                 return Err(FileError::Unsupported(content_type));
             }
             return Ok(Upload {
+                max: limit::<B>(&content_type),
                 field,
                 bucket,
                 filename: Some(filename).filter(|f| !f.is_empty()),
@@ -218,7 +278,7 @@ impl<B> doxa_docs::DocOperationContribution for Upload<B> {
     fn contribution() -> doxa_docs::OperationContribution {
         [
             ("400", "The form is malformed or has no file"),
-            ("413", "The file is over the bucket's limit"),
+            ("413", "The file, or the text before it, is over its limit"),
             ("415", "The bucket doesn't accept this type"),
         ]
         .into_iter()
@@ -247,5 +307,71 @@ impl<B> doxa_docs::DocRequestBody for Upload<B> {
             .required(Some(Required::True))
             .build();
         op.request_body = Some(body);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    use std::sync::Arc;
+
+    use super::*;
+
+    #[derive(Debug)]
+    struct Fake {
+        aborts: Arc<AtomicUsize>,
+        fail_parts: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl MultipartUpload for Fake {
+        fn put_part(&mut self, _: PutPayload) -> UploadPart {
+            let fail = self.fail_parts;
+            Box::pin(async move {
+                match fail {
+                    true => Err(object_store::Error::Generic {
+                        store: "fake",
+                        source: "part failed".into(),
+                    }),
+                    false => Ok(()),
+                }
+            })
+        }
+
+        async fn complete(&mut self) -> object_store::Result<PutResult> {
+            Ok(PutResult {
+                e_tag: None,
+                version: None,
+            })
+        }
+
+        async fn abort(&mut self) -> object_store::Result<()> {
+            self.aborts.fetch_add(1, SeqCst);
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn an_upload_that_doesnt_complete_is_aborted_once() {
+        for (fail_parts, finish, aborts) in [(true, true, 1), (false, false, 1), (false, true, 0)] {
+            let count = Arc::new(AtomicUsize::new(0));
+            let fake = Fake {
+                aborts: count.clone(),
+                fail_parts,
+            };
+            let mut writer = WriteMultipart::new(Box::new(Aborting(Some(Box::new(fake)))));
+            writer.put(Bytes::from_static(b"x"));
+            if finish {
+                let _ = writer.finish().await;
+            } else {
+                drop(writer);
+            }
+            tokio::task::yield_now().await;
+            assert_eq!(
+                count.load(SeqCst),
+                aborts,
+                "fail_parts={fail_parts} finish={finish}"
+            );
+        }
     }
 }

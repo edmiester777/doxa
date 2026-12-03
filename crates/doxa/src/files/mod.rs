@@ -30,10 +30,12 @@ use utoipa::openapi::RefOr;
 pub trait Bucket: Send + Sync + 'static {
     /// Every key in this bucket starts `{PREFIX}/`.
     const PREFIX: &'static str;
-    /// The largest file accepted, in bytes.
+    /// The largest file accepted, in bytes, for a type [`LIMITS`](Self::LIMITS) doesn't name.
     const MAX_BYTES: u64 = 10 << 20;
     /// Media types accepted; `*/*` and `type/*` match by wildcard.
     const ACCEPT: &'static [&'static str] = &["*/*"];
+    /// Limits in bytes for particular types, matched as in `ACCEPT`; the first match wins.
+    const LIMITS: &'static [(&'static str, u64)] = &[];
 
     /// A new file's last key segment, after `PREFIX` and any prefix the route adds.
     fn key(filename: Option<&str>) -> String {
@@ -59,10 +61,16 @@ pub enum FileError {
     /// The form has no part with a filename.
     #[error("the form has no file")]
     Missing,
-    /// Over the bucket's `MAX_BYTES`.
+    /// Over the bucket's limit for its type.
     #[error("the file is over {max} bytes")]
     TooLarge {
-        /// The bucket's limit.
+        /// The bucket's limit for its type.
+        max: u64,
+    },
+    /// The text parts before the file are over their limit.
+    #[error("the form's text is over {max} bytes")]
+    TextTooLarge {
+        /// The limit on text parts.
         max: u64,
     },
     /// Not one of the bucket's `ACCEPT` types.
@@ -97,7 +105,7 @@ const RESPONSES: &[(StatusCode, &str, &str)] = &[
     (
         StatusCode::PAYLOAD_TOO_LARGE,
         "file_too_large",
-        "The file is over the bucket's limit",
+        "The file, or the text before it, is over its limit",
     ),
     (
         StatusCode::UNSUPPORTED_MEDIA_TYPE,
@@ -115,7 +123,9 @@ impl FileError {
     fn status(&self) -> StatusCode {
         match self {
             FileError::Multipart(_) | FileError::Missing => StatusCode::BAD_REQUEST,
-            FileError::TooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE,
+            FileError::TooLarge { .. } | FileError::TextTooLarge { .. } => {
+                StatusCode::PAYLOAD_TOO_LARGE
+            }
             FileError::Unsupported(_) => StatusCode::UNSUPPORTED_MEDIA_TYPE,
             FileError::Store(object_store::Error::NotFound { .. }) => StatusCode::NOT_FOUND,
             FileError::Key(_) | FileError::Unsignable | FileError::Store(_) | FileError::Db(_) => {
@@ -179,14 +189,34 @@ impl utoipa::IntoResponses for FileError {
 
 /// Whether `content_type` is one of `accept`.
 fn accepts(accept: &[&str], content_type: &str) -> bool {
+    accept.iter().any(|a| matches(a, content_type))
+}
+
+/// Whether `content_type` matches `pattern`, which may be `*/*` or `type/*`.
+fn matches(pattern: &str, content_type: &str) -> bool {
     let essence = content_type.split(';').next().unwrap_or("").trim();
     let (kind, _) = essence.split_once('/').unwrap_or((essence, ""));
-    accept.iter().any(|a| {
-        *a == "*/*"
-            || a.eq_ignore_ascii_case(essence)
-            || a.strip_suffix("/*")
-                .is_some_and(|k| k.eq_ignore_ascii_case(kind))
-    })
+    pattern == "*/*"
+        || pattern.eq_ignore_ascii_case(essence)
+        || pattern
+            .strip_suffix("/*")
+            .is_some_and(|k| k.eq_ignore_ascii_case(kind))
+}
+
+/// `B`'s limit for a file of `content_type`.
+fn limit<B: Bucket>(content_type: &str) -> u64 {
+    B::LIMITS
+        .iter()
+        .find(|(pattern, _)| matches(pattern, content_type))
+        .map_or(B::MAX_BYTES, |&(_, max)| max)
+}
+
+/// `B`'s largest limit for any type.
+fn largest<B: Bucket>() -> u64 {
+    B::LIMITS
+        .iter()
+        .map(|&(_, max)| max)
+        .fold(B::MAX_BYTES, u64::max)
 }
 
 #[cfg(test)]
@@ -200,6 +230,22 @@ mod tests {
         assert!(accepts(&["text/csv"], "text/csv; charset=utf-8"));
         assert!(!accepts(&["image/*"], "text/html"));
         assert!(!accepts(&["image/png"], "image/pngx"));
+    }
+
+    #[test]
+    fn a_type_takes_the_first_limit_it_matches_and_max_bytes_otherwise() {
+        struct B;
+        impl Bucket for B {
+            const PREFIX: &'static str = "b";
+            const MAX_BYTES: u64 = 10;
+            const LIMITS: &'static [(&'static str, u64)] =
+                &[("video/mp4", 30), ("video/*", 20), ("image/*", 5)];
+        }
+        assert_eq!(limit::<B>("video/mp4"), 30);
+        assert_eq!(limit::<B>("VIDEO/webm; codecs=vp9"), 20);
+        assert_eq!(limit::<B>("image/png"), 5);
+        assert_eq!(limit::<B>("text/plain"), 10);
+        assert_eq!(largest::<B>(), 30);
     }
 
     #[test]

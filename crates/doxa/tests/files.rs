@@ -23,6 +23,7 @@ impl Bucket for Avatars {
     const PREFIX: &'static str = "avatars";
     const MAX_BYTES: u64 = 64;
     const ACCEPT: &'static [&'static str] = &["image/*"];
+    const LIMITS: &'static [(&'static str, u64)] = &[("image/gif", 128)];
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel, Files)]
@@ -225,6 +226,38 @@ async fn an_oversized_file_is_refused_and_leaves_nothing() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert!(keys(&store).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_type_with_its_own_limit_is_held_to_it_instead() {
+    let (router, _, _, store) = app().await;
+    let resp = router
+        .clone()
+        .oneshot(form("/users", "ada", "image/gif", &[0; 128]))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+
+    let resp = router
+        .oneshot(form("/users", "bob", "image/gif", &[0; 129]))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(keys(&store).await.len(), 1);
+}
+
+#[tokio::test]
+async fn text_past_its_limit_is_refused_before_the_file() {
+    let (router, _, _, store) = app().await;
+    let name = "a".repeat(64 << 10);
+    let resp = router
+        .oneshot(form("/users", &name, "image/png", b"x"))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    let body = to_bytes(resp.into_body(), 1024).await.unwrap();
+    assert!(String::from_utf8_lossy(&body).contains("text"), "{body:?}");
     assert!(keys(&store).await.is_empty());
 }
 

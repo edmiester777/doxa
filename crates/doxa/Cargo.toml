@@ -88,7 +88,7 @@ policy-sea-orm = ["policy", "macros", "doxa-policy/sea-orm", "doxa-docs/macros-s
 sea-orm = ["dep:sea-orm"]
 
 # `doxa::files`: uploads streamed into an object store, kept once the row naming them commits.
-files = ["docs", "macros", "sea-orm", "dep:object_store", "dep:multer", "dep:sha2", "dep:uuid", "dep:serde_json", "dep:futures", "dep:tokio", "dep:tracing", "dep:utoipa", "dep:thiserror"]
+files = ["docs", "macros", "sea-orm", "dep:object_store", "dep:multer", "dep:sha2", "dep:uuid", "dep:serde_json", "dep:futures", "dep:tokio", "dep:tracing", "dep:utoipa", "dep:thiserror", "dep:async-trait"]
 # Each a remote store for `doxa::files`, with presigned URLs.
 files-s3 = ["files", "object_store/aws", "dep:url"]
 files-gcs = ["files", "object_store/gcp", "dep:url"]
@@ -154,6 +154,7 @@ futures = { workspace = true, optional = true }
 utoipa = { workspace = true, optional = true }
 url = { version = "2", optional = true }
 thiserror = { workspace = true, optional = true }
+async-trait = { workspace = true, optional = true }
 
 [dev-dependencies]
 axum = { workspace = true }
