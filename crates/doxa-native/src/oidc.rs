@@ -43,6 +43,45 @@ impl Waiting {
     }
 }
 
+/// The sign-in in flight: its cancel, and what closes once it has ended.
+type Running = (oneshot::Sender<()>, oneshot::Receiver<()>);
+
+/// The sign-in in flight, which a newer one cancels.
+#[derive(Default)]
+pub(crate) struct Current(Mutex<Option<Running>>);
+
+impl Current {
+    /// Cancels the sign-in in flight and waits until it ends, so its loopback port is free.
+    /// Keep the returned sender alive for the new sign-in's whole run.
+    async fn supersede(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (cancel, cancelled) = oneshot::channel();
+        let (done, ended) = oneshot::channel();
+        let previous = self
+            .0
+            .lock()
+            .expect("current sign-in")
+            .replace((cancel, ended));
+        if let Some((cancel, ended)) = previous {
+            let _ = cancel.send(());
+            let _ = ended.await;
+        }
+        (cancelled, done)
+    }
+}
+
+/// `caught`, unless it times out or a newer sign-in cancels it.
+async fn until(
+    cancelled: oneshot::Receiver<()>,
+    caught: impl std::future::Future<Output = Result<String, String>>,
+) -> Result<String, String> {
+    tokio::select! {
+        r = tokio::time::timeout(TIMEOUT, caught) => {
+            r.map_err(|_| "the sign-in timed out".to_owned())?
+        }
+        _ = cancelled => Err("another sign-in started".into()),
+    }
+}
+
 #[derive(Debug, PartialEq)]
 enum Plan {
     /// Sign-out: open it, wait for nothing.
@@ -127,6 +166,8 @@ pub(crate) async fn sign_in<R: Runtime>(
         let policy = app.state::<Policy>();
         plan(&url, &policy)?
     };
+    // Declared first so it drops last, after this run's listener.
+    let (cancelled, _done) = app.state::<Current>().supersede().await;
     // Bound before the browser opens, so a quick issuer can't beat it.
     let listener = match &plan {
         Plan::Loopback { ip, port, .. } => Some(
@@ -139,7 +180,6 @@ pub(crate) async fn sign_in<R: Runtime>(
     let scheme = match &plan {
         Plan::Scheme { base } => {
             let (tx, rx) = oneshot::channel();
-            // A newer sign-in replaces one still waiting; the old one's receiver closes.
             *app.state::<Waiting>().0.lock().expect("waiting sign-in") = Some((base.clone(), tx));
             Some(rx)
         }
@@ -151,20 +191,19 @@ pub(crate) async fn sign_in<R: Runtime>(
             .open_url(url.as_str(), None::<&str>)
             .map_err(|e| format!("opening the browser: {e}"))?;
     }
-    let caught = match (plan, listener, scheme) {
+    let callback = match (plan, listener, scheme) {
         (Plan::Open, ..) => return Ok(None),
         (Plan::Loopback { path, base, .. }, Some(l), _) => {
-            tokio::time::timeout(TIMEOUT, catch(l, &path, &base)).await
+            until(cancelled, catch(l, &path, &base)).await
         }
         (Plan::Scheme { .. }, _, Some(rx)) => {
-            tokio::time::timeout(TIMEOUT, async {
+            until(cancelled, async {
                 rx.await.map_err(|_| "another sign-in started".to_owned())
             })
             .await
         }
         _ => unreachable!("each plan has its listener"),
-    };
-    let callback = caught.map_err(|_| "the sign-in timed out".to_owned())??;
+    }?;
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let _ = window.unminimize();
     let _ = window.show();
@@ -299,6 +338,23 @@ mod tests {
         assert!(w.take("acme:/callback?code=c&state=s"));
         assert_eq!(rx.try_recv().unwrap(), "acme:/callback?code=c&state=s");
         assert!(!w.take("acme:/callback?code=c"));
+    }
+
+    #[tokio::test]
+    async fn a_newer_sign_in_cancels_the_waiting_one_and_gets_its_port() {
+        let current = std::sync::Arc::new(Current::default());
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let (cancelled, done) = current.supersede().await;
+        let first = tokio::spawn(async move {
+            let _done = done;
+            until(cancelled, catch(l, "/cb", "http://127.0.0.1/cb")).await
+        });
+        let (_, _done) = current.supersede().await;
+        assert_eq!(first.await.unwrap(), Err("another sign-in started".into()));
+        tokio::net::TcpListener::bind(("127.0.0.1", port))
+            .await
+            .expect("the cancelled sign-in freed its port");
     }
 
     #[tokio::test]

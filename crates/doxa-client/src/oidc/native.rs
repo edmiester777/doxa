@@ -1,6 +1,6 @@
 //! [`NativeHost`]: sign-in from inside a native shell, through the system browser.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use super::{default_host, origin, pkce, Host};
@@ -13,6 +13,8 @@ const CALLBACK: &str = "doxa_oidc";
 pub struct NativeHost {
     page: Rc<dyn Host>,
     abandoned: Rc<RefCell<Option<Abandoned>>>,
+    /// Counts redirects to the shell; only the latest one's outcome counts.
+    latest: Rc<Cell<u64>>,
 }
 
 type Abandoned = Rc<dyn Fn()>;
@@ -27,6 +29,7 @@ impl NativeHost {
         NativeHost {
             page,
             abandoned: Rc::default(),
+            latest: Rc::default(),
         }
     }
 }
@@ -52,12 +55,21 @@ impl Host for NativeHost {
         if origin(url) == here {
             return self.page.redirect(url);
         }
-        let (page, abandoned) = (self.page.clone(), self.abandoned.clone());
+        let (page, abandoned, latest) = (
+            self.page.clone(),
+            self.abandoned.clone(),
+            self.latest.clone(),
+        );
+        let this = latest.get() + 1;
+        latest.set(this);
         let url = url.to_owned();
         crate::task::spawn(async move {
             let caught: Result<Option<String>, _> =
                 crate::native::invoke("plugin:doxa|sign_in", &serde_json::json!({ "url": url }))
                     .await;
+            if latest.get() != this {
+                return;
+            }
             match caught {
                 Ok(Some(callback)) => {
                     page.redirect(&format!("{here}/?{}", pkce::form(&[(CALLBACK, &callback)])))
@@ -103,6 +115,10 @@ impl Host for NativeHost {
 
     fn on_abandoned(&self, f: Box<dyn Fn()>) {
         *self.abandoned.borrow_mut() = Some(Rc::from(f));
+    }
+
+    fn stays_on_sign_in(&self) -> bool {
+        true
     }
 }
 

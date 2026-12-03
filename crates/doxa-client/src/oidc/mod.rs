@@ -297,7 +297,8 @@ where
 
     /// Leave for the issuer's sign-in page; the page comes back to where it is now.
     pub fn sign_in(&self) {
-        if matches!(*self.0.session.borrow(), Session::Redirecting) {
+        let redirecting = matches!(*self.0.session.borrow(), Session::Redirecting);
+        if redirecting && !self.0.host.stays_on_sign_in() {
             return;
         }
         self.set(Session::Redirecting);

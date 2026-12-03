@@ -126,6 +126,7 @@ pub(crate) fn init<R: Runtime>() -> TauriPlugin<R> {
     b.setup(|app, _| {
         app.manage(OpenUrls::default());
         app.manage(crate::oidc::Waiting::default());
+        app.manage(crate::oidc::Current::default());
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         app.on_menu_event(crate::menu::on_menu_event);
         Ok(())

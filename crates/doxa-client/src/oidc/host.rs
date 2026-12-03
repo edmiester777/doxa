@@ -26,6 +26,10 @@ pub trait Host: 'static {
     fn listen(&self, f: Box<dyn Fn(String)>);
     /// Call `f` when a redirect the page never left for fails, so the session can retry.
     fn on_abandoned(&self, _f: Box<dyn Fn()>) {}
+    /// Whether the page stays while the user signs in elsewhere, so a second sign-in restarts it.
+    fn stays_on_sign_in(&self) -> bool {
+        false
+    }
 }
 
 type Listener = Rc<dyn Fn(String)>;
