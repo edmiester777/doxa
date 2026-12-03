@@ -175,6 +175,110 @@ fn a_callback_signs_in_and_returns_to_where_sign_in_began() {
     );
 }
 
+/// A native page, whose redirects never leave. Unless `waits`, each fails at once.
+struct Stuck {
+    page: MemoryHost,
+    abandoned: std::rc::Rc<std::cell::RefCell<Option<OnAbandoned>>>,
+    waits: bool,
+}
+
+type OnAbandoned = Box<dyn Fn()>;
+
+impl Stuck {
+    fn new(waits: bool) -> Self {
+        Stuck {
+            page: MemoryHost::new(&format!("{APP}/")),
+            abandoned: Default::default(),
+            waits,
+        }
+    }
+}
+
+impl doxa::client::oidc::Host for Stuck {
+    fn url(&self) -> String {
+        self.page.url()
+    }
+    fn redirect(&self, url: &str) {
+        self.page.redirect(url);
+        if self.waits {
+            return;
+        }
+        if let Some(f) = &*self.abandoned.borrow() {
+            f()
+        }
+    }
+    fn replace(&self, url: &str) {
+        self.page.replace(url)
+    }
+    fn load(&self, key: &str) -> Option<String> {
+        self.page.load(key)
+    }
+    fn store(&self, key: &str, value: &str) {
+        self.page.store(key, value)
+    }
+    fn forget(&self, key: &str) {
+        self.page.forget(key)
+    }
+    fn random(&self, out: &mut [u8]) {
+        self.page.random(out)
+    }
+    fn post(&self, message: &str) {
+        self.page.post(message)
+    }
+    fn listen(&self, f: Box<dyn Fn(String)>) {
+        self.page.listen(f)
+    }
+    fn on_abandoned(&self, f: Box<dyn Fn()>) {
+        *self.abandoned.borrow_mut() = Some(f);
+    }
+    fn stays_on_sign_in(&self) -> bool {
+        true
+    }
+}
+
+fn native(host: Stuck) -> Oidc<Claims> {
+    let shared = Shared::default();
+    service(SERVICE)
+        .layers()
+        .push(transport(issuer(shared.clone())));
+    Oidc::<Claims>::issuer(ISSUER)
+        .client_id("native")
+        .redirect_uri("acme:/callback")
+        .host(host)
+        .install()
+}
+
+#[test]
+fn a_sign_in_still_waiting_starts_over_with_a_new_state() {
+    let host = Stuck::new(true);
+    let page = host.page.clone();
+    let oidc = native(host);
+    task::run_until_stalled();
+    oidc.sign_in();
+    task::run_until_stalled();
+    let first = query(&page.left_for().expect("left for the issuer"), "state");
+    oidc.sign_in();
+    task::run_until_stalled();
+    let second = query(&page.left_for().unwrap(), "state");
+    assert_ne!(first, second);
+    assert!(matches!(oidc.session(), Session::Redirecting));
+}
+
+#[test]
+fn an_abandoned_sign_in_signs_out_so_it_can_be_tried_again() {
+    let oidc = native(Stuck::new(false));
+    task::run_until_stalled();
+    oidc.sign_in();
+    task::run_until_stalled();
+    assert!(
+        matches!(oidc.session(), Session::SignedOut),
+        "{:?}",
+        oidc.session()
+    );
+    oidc.sign_in();
+    assert!(matches!(oidc.session(), Session::Redirecting));
+}
+
 #[test]
 fn a_callback_with_the_wrong_state_signs_nobody_in() {
     let _clock = clock::manual();
