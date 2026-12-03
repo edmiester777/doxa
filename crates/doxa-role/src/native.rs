@@ -212,7 +212,8 @@ impl NativeConfig {
     }
 }
 
-fn valid_identifier(id: &str) -> Result<(), String> {
+/// Whether `id` is a bundle identifier every platform accepts, or why not.
+pub fn valid_identifier(id: &str) -> Result<(), String> {
     let segments: Vec<&str> = id.split('.').collect();
     if segments.len() < 2 {
         return Err(format!("`{id}` isn't reverse-DNS, like `com.acme.shop`"));

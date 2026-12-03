@@ -165,11 +165,12 @@ fn identifier(name: &str) -> String {
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
         .collect();
-    let seg = match seg.chars().next() {
-        Some(c) if c.is_ascii_alphabetic() => seg,
-        _ => format!("app_{seg}"),
-    };
-    format!("com.example.{seg}")
+    let plain = format!("com.example.{seg}");
+    match doxa_build::native::valid_identifier(&plain) {
+        Ok(()) => plain,
+        // A leading digit, a Java keyword, or `app`, which macOS rejects as the last segment.
+        Err(_) => format!("com.example.app_{seg}"),
+    }
 }
 
 fn dep(workspace: bool, feature: Option<&str>) -> InlineTable {
@@ -329,5 +330,14 @@ doxa-role = "0.1"
     fn an_identifier_is_always_valid() {
         assert_eq!(identifier("Shop-Web"), "com.example.shop_web");
         assert_eq!(identifier("9lives"), "com.example.app_9lives");
+        assert_eq!(identifier("app"), "com.example.app_app");
+        assert_eq!(identifier("native"), "com.example.app_native");
+        for name in ["Shop-Web", "9lives", "app", "native", "new", "-"] {
+            let id = identifier(name);
+            assert!(
+                doxa_build::native::valid_identifier(&id).is_ok(),
+                "{name} -> {id}"
+            );
+        }
     }
 }
