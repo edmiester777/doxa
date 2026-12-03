@@ -364,7 +364,8 @@ pub mod __private {
         OpSecurityMissingAdhoc, PathParamContribution, PathParamsImplementedAdhoc,
         PathParamsMissingAdhoc, PathScalarContribution, PathScalarImplementedAdhoc,
         PathScalarMissingAdhoc, QueryParamContribution, QueryParamsImplementedAdhoc,
-        QueryParamsMissingAdhoc, ResponseBodyContribution, ResponseBodyImplementedAdhoc,
+        QueryParamsMissingAdhoc, RequestBodyContribution, RequestBodyImplementedAdhoc,
+        RequestBodyMissingAdhoc, ResponseBodyContribution, ResponseBodyImplementedAdhoc,
         ResponseBodyMissingAdhoc,
     };
 

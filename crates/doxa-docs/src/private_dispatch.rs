@@ -38,7 +38,7 @@ use utoipa::openapi::RefOr;
 use crate::doc_responses::DocResponseBody;
 use crate::doc_traits::{
     DocHeaderParams, DocOperationContribution, DocOperationSecurity, DocPathParams, DocPathScalar,
-    DocQueryParams,
+    DocQueryParams, DocRequestBody,
 };
 use crate::inner_schema::InnerToSchema;
 
@@ -485,6 +485,46 @@ pub trait OpContributionMissingAdhoc: Sized {
 }
 
 impl<T: ?Sized> OpContributionMissingAdhoc for &OpContribution<T> {
+    fn __describe(self, _op: &mut utoipa::openapi::path::Operation) {}
+}
+
+/// Probe routed through [`DocRequestBody`]; fills a body the method macro didn't infer.
+pub struct RequestBodyContribution<T: ?Sized>(PhantomData<T>);
+
+impl<T: ?Sized> RequestBodyContribution<T> {
+    /// Construct a zero-sized probe for `T`.
+    pub const fn new() -> Self {
+        Self(PhantomData)
+    }
+}
+
+impl<T: ?Sized> Default for RequestBodyContribution<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Depth-0 specialization.
+pub trait RequestBodyImplementedAdhoc: Sized {
+    /// Apply the specialized impl when `op` has no body yet.
+    fn __describe(self, op: &mut utoipa::openapi::path::Operation);
+}
+
+impl<T: DocRequestBody + ?Sized> RequestBodyImplementedAdhoc for RequestBodyContribution<T> {
+    fn __describe(self, op: &mut utoipa::openapi::path::Operation) {
+        if op.request_body.is_none() {
+            T::describe(op);
+        }
+    }
+}
+
+/// Depth-1 fallback.
+pub trait RequestBodyMissingAdhoc: Sized {
+    /// No-op fallback — does not mutate `op`.
+    fn __describe(self, op: &mut utoipa::openapi::path::Operation);
+}
+
+impl<T: ?Sized> RequestBodyMissingAdhoc for &RequestBodyContribution<T> {
     fn __describe(self, _op: &mut utoipa::openapi::path::Operation) {}
 }
 

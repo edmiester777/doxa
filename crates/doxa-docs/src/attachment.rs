@@ -1,8 +1,10 @@
 //! `Attachment`: a file a route sends to be saved, which the client receives as a `Download`.
 
-use axum::body::Bytes;
+use axum::body::{Body, Bytes};
 use axum::http::{header, HeaderValue};
 use axum::response::{IntoResponse, Response};
+use axum::BoxError;
+use futures_core::TryStream;
 use utoipa::openapi::path::Operation;
 use utoipa::openapi::response::ResponseBuilder;
 use utoipa::openapi::schema::{KnownFormat, ObjectBuilder, SchemaFormat, Type};
@@ -10,7 +12,7 @@ use utoipa::openapi::{Content, RefOr, Schema};
 
 use crate::DocResponseBody;
 
-/// A file response: bytes, a content type, and the name a browser saves it under.
+/// A file response: a body, a content type, and the name a browser saves it under.
 ///
 /// ```
 /// use doxa_docs::Attachment;
@@ -19,9 +21,9 @@ use crate::DocResponseBody;
 ///     .content_type("application/pdf")
 ///     .filename("Q3 report.pdf");
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct Attachment {
-    bytes: Bytes,
+    body: Body,
     content_type: String,
     filename: Option<String>,
 }
@@ -29,8 +31,22 @@ pub struct Attachment {
 impl Attachment {
     /// `bytes`, as `application/octet-stream` until [`content_type`](Self::content_type).
     pub fn new(bytes: impl Into<Bytes>) -> Attachment {
+        Attachment::from_body(Body::from(bytes.into()))
+    }
+
+    /// A body sent as `stream` yields it, never held whole in memory.
+    pub fn stream<S>(stream: S) -> Attachment
+    where
+        S: TryStream + Send + 'static,
+        S::Ok: Into<Bytes>,
+        S::Error: Into<BoxError>,
+    {
+        Attachment::from_body(Body::from_stream(stream))
+    }
+
+    fn from_body(body: Body) -> Attachment {
         Attachment {
-            bytes: bytes.into(),
+            body,
             content_type: "application/octet-stream".into(),
             filename: None,
         }
@@ -51,7 +67,7 @@ impl Attachment {
 
 impl IntoResponse for Attachment {
     fn into_response(self) -> Response {
-        let mut res = self.bytes.into_response();
+        let mut res = self.body.into_response();
         let h = res.headers_mut();
         if let Ok(v) = HeaderValue::from_str(&self.content_type) {
             h.insert(header::CONTENT_TYPE, v);

@@ -225,6 +225,7 @@ mod client_stub;
 mod dto;
 mod entity;
 mod faults;
+mod files;
 mod grant;
 mod method;
 mod mirror;
@@ -1046,6 +1047,15 @@ pub fn derive_patch(input: TokenStream) -> TokenStream {
 #[proc_macro_derive(PatchTarget, attributes(patch))]
 pub fn derive_patch_target(input: TokenStream) -> TokenStream {
     patch::expand_target(input.into())
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// `doxa::files::HasFiles` for the model's `ActiveModel`, from its `#[file(bucket = B)]` columns,
+/// so `save_with_files` keeps their uploads once the row commits.
+#[proc_macro_derive(Files, attributes(file))]
+pub fn derive_files(input: TokenStream) -> TokenStream {
+    files::expand(input.into())
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }
