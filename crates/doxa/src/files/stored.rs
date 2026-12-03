@@ -160,7 +160,7 @@ impl<B> Nullable for StoredFile<B> {
     }
 }
 
-/// An uploaded object deleted on drop unless [`keep`](Self::keep) ran first.
+/// An uploaded object deleted on drop unless the row naming it committed first.
 pub struct PendingFile {
     store: Arc<dyn ObjectStore>,
     path: Path,
