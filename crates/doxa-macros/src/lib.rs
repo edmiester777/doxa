@@ -235,6 +235,7 @@ mod role;
 mod sig;
 mod sse_event;
 mod ty;
+mod uploads;
 mod validator;
 
 /// Derive `axum::response::IntoResponse` and `utoipa::IntoResponses`

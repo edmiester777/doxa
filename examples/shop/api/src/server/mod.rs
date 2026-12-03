@@ -4,9 +4,12 @@ mod orders;
 mod widgets;
 
 pub use orders::{OrderById, OrderRow, Store};
-pub use widgets::{field_sizes, Caller, Catalog, WidgetByName, WidgetRow, KEPT_SUGGESTIONS};
+pub use widgets::{
+    album_paths, field_sizes, Caller, Catalog, Photos, WidgetByName, WidgetRow, KEPT_SUGGESTIONS,
+};
 
 pub use axum::extract::Multipart;
+pub use doxa::files::Upload;
 
 use std::sync::Arc;
 
@@ -18,6 +21,8 @@ use axum::response::IntoResponse;
 use axum::Router;
 
 use doxa::auth::CapabilityContext;
+use doxa::files::object_store::memory::InMemory;
+use doxa::files::BucketStore;
 use doxa::policy::{AuthError, Capability, CapabilityChecker, ResourceEntity};
 use doxa::Routes;
 
@@ -26,6 +31,13 @@ use doxa::Routes;
 pub struct ShopState {
     pub orders: Store,
     pub widgets: Catalog,
+    pub photos: BucketStore<Photos>,
+}
+
+impl FromRef<ShopState> for BucketStore<Photos> {
+    fn from_ref(state: &ShopState) -> Self {
+        state.photos.clone()
+    }
 }
 
 impl FromRef<ShopState> for Store {
@@ -147,5 +159,6 @@ pub fn seeded() -> ShopState {
             widget(3, "cog"),
         ]),
         orders: Store::new(vec![order(1, "sprocket", 2), order(2, "gear", 5)]),
+        photos: BucketStore::new(Arc::new(InMemory::new())),
     }
 }

@@ -23,6 +23,7 @@ mod service;
 mod sse;
 pub mod task;
 pub mod transport;
+mod upload;
 
 pub use arg::{Arg, ArgFor, Bytes, ClientArg, Foreign, Form, Granted, Json, Outgoing, Path, Query};
 pub use cache::{invalidate, invalidate_all};
@@ -31,6 +32,8 @@ pub use call::{CachedCall, Call};
 pub use can::{has, Permission, Probe};
 pub use fetch::{Fetch, NoError};
 pub use layer::{layer_fn, layers, Layer, Next};
+#[cfg(not(target_arch = "wasm32"))]
+pub use multipart::FileBody;
 pub use multipart::Multipart;
 pub use page::every_page;
 pub use response::{
@@ -38,6 +41,7 @@ pub use response::{
 };
 pub use service::{on_any_session_change, service, Service};
 pub use sse::{Backoff, EventStream, Once, StreamItem};
+pub use upload::UploadSource;
 
 pub use doxa_wire::{FieldError, FieldErrors, Validates};
 

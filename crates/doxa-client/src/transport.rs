@@ -33,15 +33,20 @@ pub enum Payload {
     /// A `Blob` or `FormData` the browser sends as it is, setting its own content type.
     #[cfg(target_arch = "wasm32")]
     Js(wasm_bindgen::JsValue),
+    /// A multipart body whose files are read from disk as it's sent.
+    #[cfg(not(target_arch = "wasm32"))]
+    Files(crate::FileBody),
 }
 
 impl Payload {
-    /// The bytes, unless the body lives in the browser.
+    /// The bytes, unless the body lives in the browser or on disk.
     pub fn bytes(&self) -> Option<&[u8]> {
         match self {
             Payload::Bytes(b) => Some(b),
             #[cfg(target_arch = "wasm32")]
             Payload::Js(_) => None,
+            #[cfg(not(target_arch = "wasm32"))]
+            Payload::Files(_) => None,
         }
     }
 }
@@ -315,14 +320,14 @@ mod router {
                 for (k, v) in request.headers.iter().chain(&extra) {
                     builder = builder.header(k, v);
                 }
-                let body = request
-                    .body
-                    .as_ref()
-                    .and_then(Payload::bytes)
-                    .unwrap_or_default();
-                let req = builder
-                    .body(axum::body::Body::from(body.to_vec()))
-                    .map_err(|e| e.to_string())?;
+                let body = match &request.body {
+                    None => axum::body::Body::empty(),
+                    Some(Payload::Bytes(b)) => axum::body::Body::from(b.clone()),
+                    Some(Payload::Files(f)) => {
+                        axum::body::Body::from_stream(futures_util::stream::iter(f.chunks()))
+                    }
+                };
+                let req = builder.body(body).map_err(|e| e.to_string())?;
                 let Ok(resp) = router.oneshot(req).await;
                 let status = resp.status().as_u16();
                 let headers = resp

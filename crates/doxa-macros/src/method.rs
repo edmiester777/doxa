@@ -21,7 +21,7 @@ use syn::{
 };
 
 use crate::client_stub::Flags;
-use crate::{app, client_stub, grant, sig};
+use crate::{app, client_stub, grant, sig, uploads};
 
 /// Expand `#[get("/path", ...)]` and friends.
 pub fn expand(method: &str, args: TokenStream, item: TokenStream) -> Result<TokenStream> {
@@ -110,6 +110,7 @@ fn serve(r: &Parts<'_>, mut item_fn: ItemFn) -> Result<TokenStream> {
     // signature the doc probes see is the one that actually compiles.
     let path_names = sig::parse_path_names(&r.path.value());
     let sites = grant::rewrite(&mut item_fn, r.method, &path_names)?;
+    let uploads = uploads::rewrite(&mut item_fn)?;
 
     let utoipa_attr = build_utoipa_attr(
         &method_ident,
@@ -135,6 +136,7 @@ fn serve(r: &Parts<'_>, mut item_fn: ItemFn) -> Result<TokenStream> {
     Ok(quote! {
         #meta
         #sites
+        #uploads
         #utoipa_attr
         #item_fn
         #mount

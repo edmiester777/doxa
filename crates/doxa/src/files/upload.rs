@@ -1,54 +1,214 @@
 use std::fmt::Write as _;
+use std::sync::Arc;
 
 use axum::body::Bytes;
 use axum::extract::{FromRef, FromRequest, Request};
 use axum::http::header::CONTENT_TYPE;
 use futures::{Stream, StreamExt};
-use multer::{Constraints, Field, SizeLimit};
+use multer::Field;
 use object_store::{
     Attribute, Attributes, MultipartUpload, ObjectStoreExt, PutMultipartOptions, PutPayload,
     PutResult, UploadPart, WriteMultipart,
 };
 use sha2::{Digest, Sha256};
+use tokio::sync::Mutex;
 use utoipa::openapi::path::Operation;
+use utoipa::openapi::request_body::RequestBody;
 
 use super::stored::{Meta, PendingFile};
-use super::{accepts, largest, limit, store, Bucket, BucketStore, FileError, StoredFile};
+use super::{accepts, limit, store, Bucket, BucketStore, FileError, StoredFile};
 
-/// The most bytes of text parts, names and values together, read before the file.
-const TEXT_MAX: u64 = 64 << 10;
 /// Parts a [`WriteMultipart`] may have in flight at once.
 const IN_FLIGHT: usize = 8;
 
-/// The file part of a `multipart/form-data` body, not yet read, bound for bucket `B`.
+/// One request's form, read in turn by its uploads in the order they're declared.
+#[doc(hidden)]
+pub struct FormReader(Arc<Mutex<Reader>>);
+
+struct Reader {
+    form: multer::Multipart<'static>,
+    /// Each upload's field name; none for a lone `Upload<B>`, which reads every file.
+    names: &'static [&'static str],
+    /// The latest upload to read.
+    at: usize,
+    /// A later upload's first part, met while reading an earlier one.
+    peeked: Option<(usize, Field<'static>)>,
+    /// Uploads whose parts a later one skipped past.
+    skipped: Vec<usize>,
+}
+
+impl FormReader {
+    fn new(req: Request, names: &'static [&'static str]) -> Result<Self, FileError> {
+        let header = req
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default();
+        let boundary = multer::parse_boundary(header)?;
+        let form = multer::Multipart::new(req.into_body().into_data_stream(), boundary);
+        Ok(FormReader(Arc::new(Mutex::new(Reader {
+            form,
+            names,
+            at: 0,
+            peeked: None,
+            skipped: Vec::new(),
+        }))))
+    }
+}
+
+impl Reader {
+    /// The next part, with the index of the upload it belongs to.
+    async fn next(&mut self) -> Result<Option<(usize, Field<'static>)>, FileError> {
+        if let Some(part) = self.peeked.take() {
+            return Ok(Some(part));
+        }
+        let Some(field) = self.form.next_field().await? else {
+            return Ok(None);
+        };
+        let name = field.name().unwrap_or_default();
+        let index = match self.names {
+            [] => Some(0),
+            names => names.iter().position(|n| *n == name),
+        };
+        match index {
+            Some(i) if field.file_name().is_some() => Ok(Some((i, field))),
+            _ => Err(FileError::Unexpected(name.to_owned())),
+        }
+    }
+}
+
+/// The files of a `multipart/form-data` body sent under one field, bound for bucket `B`.
 ///
-/// Text parts before it are kept for [`text`](Self::text); parts after it are never read.
+/// A route argument `avatar: Upload<B>` reads the parts named `avatar`. Several `Upload`
+/// arguments share one body, so they're read in the order they're declared.
 pub struct Upload<B> {
+    reader: Arc<Mutex<Reader>>,
+    index: usize,
+    bucket: BucketStore<B>,
+    files: usize,
+    done: bool,
+}
+
+impl<B: Bucket> Upload<B> {
+    fn new(form: &FormReader, index: usize, bucket: BucketStore<B>) -> Self {
+        Upload {
+            reader: form.0.clone(),
+            index,
+            bucket,
+            files: 0,
+            done: false,
+        }
+    }
+
+    /// The next file, not yet read; `None` once there are no more.
+    ///
+    /// Each file is stored or dropped before the next is asked for.
+    pub async fn next(&mut self) -> Result<Option<UploadFile<B>>, FileError> {
+        if self.done {
+            return Ok(None);
+        }
+        let mut r = self.reader.lock().await;
+        if r.skipped.contains(&self.index) {
+            return Err(FileError::OutOfOrder);
+        }
+        if r.at > self.index {
+            self.done = true;
+            return Ok(None);
+        }
+        r.at = self.index;
+        loop {
+            let Some((i, field)) = r.next().await? else {
+                self.done = true;
+                return Ok(None);
+            };
+            if i < self.index {
+                r.skipped.push(i);
+                continue;
+            }
+            if i > self.index {
+                r.peeked = Some((i, field));
+                self.done = true;
+                return Ok(None);
+            }
+            self.files += 1;
+            if self.files > 1 && !B::DIRECTORIES {
+                return Err(FileError::Directory);
+            }
+            if self.files > B::MAX_FILES {
+                return Err(FileError::TooMany { max: B::MAX_FILES });
+            }
+            return UploadFile::new(field, self.bucket.clone()).map(Some);
+        }
+    }
+
+    /// Its first file; [`FileError::Missing`] when it has none.
+    pub async fn file(mut self) -> Result<UploadFile<B>, FileError> {
+        self.next().await?.ok_or(FileError::Missing)
+    }
+
+    /// Stream its one file into the bucket at `{PREFIX}/{key}`; a second is refused.
+    pub async fn store(self) -> Result<StoredFile<B>, FileError> {
+        self.store_one(None).await
+    }
+
+    /// Stream its one file into the bucket at `{PREFIX}/{prefix}/{key}`; a second is refused.
+    pub async fn store_under(self, prefix: &str) -> Result<StoredFile<B>, FileError> {
+        self.store_one(Some(prefix)).await
+    }
+
+    async fn store_one(mut self, under: Option<&str>) -> Result<StoredFile<B>, FileError> {
+        let file = self.next().await?.ok_or(FileError::Missing)?;
+        let stored = file.put(under).await?;
+        match self.next().await? {
+            Some(_) => Err(FileError::Directory),
+            None => Ok(stored),
+        }
+    }
+}
+
+/// One file of an [`Upload`], not yet read.
+pub struct UploadFile<B> {
     field: Field<'static>,
     bucket: BucketStore<B>,
     max: u64,
     filename: Option<String>,
+    path: Option<String>,
     content_type: String,
-    text: Vec<(String, String)>,
 }
 
-impl<B: Bucket> Upload<B> {
-    /// The name the client sent it under.
+impl<B: Bucket> UploadFile<B> {
+    fn new(field: Field<'static>, bucket: BucketStore<B>) -> Result<Self, FileError> {
+        let content_type = field.content_type().map_or_else(
+            || "application/octet-stream".to_owned(),
+            ToString::to_string,
+        );
+        if !accepts(B::ACCEPT, &content_type) {
+            return Err(FileError::Unsupported(content_type));
+        }
+        let (filename, path) = split_path::<B>(field.file_name().unwrap_or_default())?;
+        Ok(UploadFile {
+            max: limit::<B>(&content_type),
+            field,
+            bucket,
+            filename,
+            path,
+            content_type,
+        })
+    }
+
+    /// The name the client sent it under, without its directory.
     pub fn filename(&self) -> Option<&str> {
         self.filename.as_deref()
+    }
+
+    /// Where it sat in an uploaded directory, e.g. `photos/2024/a.jpg`.
+    pub fn path(&self) -> Option<&str> {
+        self.path.as_deref()
     }
 
     /// The media type the client sent it as.
     pub fn content_type(&self) -> &str {
         &self.content_type
-    }
-
-    /// A text part that came before the file.
-    pub fn text(&self, name: &str) -> Option<&str> {
-        self.text
-            .iter()
-            .find(|(n, _)| n == name)
-            .map(|(_, v)| v.as_str())
     }
 
     /// Stream it into the bucket at `{PREFIX}/{key}`.
@@ -120,9 +280,171 @@ impl<B: Bucket> Upload<B> {
             size,
             content_type: self.content_type,
             filename: self.filename,
+            path: self.path,
             sha256,
         };
         Ok(StoredFile::new(meta, Some(PendingFile::new(backend, path))))
+    }
+}
+
+/// The last segment of `raw`, and the whole relative path when it has more than one.
+fn split_path<B: Bucket>(raw: &str) -> Result<(Option<String>, Option<String>), FileError> {
+    let segments: Vec<&str> = raw
+        .split(['/', '\\'])
+        .filter(|s| !s.is_empty() && *s != ".")
+        .collect();
+    if segments.contains(&"..") {
+        return Err(FileError::Path(raw.to_owned()));
+    }
+    match segments.as_slice() {
+        [] => Ok((None, None)),
+        [name] => Ok((Some((*name).to_owned()), None)),
+        [.., name] if B::DIRECTORIES => Ok((Some((*name).to_owned()), Some(segments.join("/")))),
+        _ => Err(FileError::Directory),
+    }
+}
+
+/// A route's `Upload` arguments: their field names, buckets' `DIRECTORIES`, and types.
+#[doc(hidden)]
+pub trait UploadFields {
+    const NAMES: &'static [&'static str];
+    const DIRECTORIES: &'static [bool];
+    type Uploads;
+}
+
+/// A route's `Upload` arguments, read from one body; the route macro hands each its own.
+#[doc(hidden)]
+pub struct Uploads<F: UploadFields>(F::Uploads);
+
+impl<F: UploadFields> Uploads<F> {
+    pub fn into_parts(self) -> F::Uploads {
+        self.0
+    }
+}
+
+/// A tuple of `Upload`s whose buckets the state `S` yields.
+#[doc(hidden)]
+pub trait UploadSet<S>: Sized {
+    fn build(form: &FormReader, state: &S) -> Self;
+}
+
+macro_rules! upload_set {
+    ($($b:ident $i:tt),+) => {
+        impl<S, $($b: Bucket),+> UploadSet<S> for ($(Upload<$b>,)+)
+        where
+            $(BucketStore<$b>: FromRef<S>),+
+        {
+            fn build(form: &FormReader, state: &S) -> Self {
+                ($(Upload::new(form, $i, BucketStore::<$b>::from_ref(state)),)+)
+            }
+        }
+    };
+}
+
+upload_set!(A 0);
+upload_set!(A 0, B 1);
+upload_set!(A 0, B 1, C 2);
+upload_set!(A 0, B 1, C 2, D 3);
+upload_set!(A 0, B 1, C 2, D 3, E 4);
+upload_set!(A 0, B 1, C 2, D 3, E 4, F 5);
+upload_set!(A 0, B 1, C 2, D 3, E 4, F 5, G 6);
+upload_set!(A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7);
+
+impl<S, F> FromRequest<S> for Uploads<F>
+where
+    S: Send + Sync,
+    F: UploadFields,
+    F::Uploads: UploadSet<S>,
+{
+    type Rejection = FileError;
+
+    async fn from_request(req: Request, state: &S) -> Result<Self, FileError> {
+        let form = FormReader::new(req, F::NAMES)?;
+        Ok(Uploads(F::Uploads::build(&form, state)))
+    }
+}
+
+/// Outside a route macro, an `Upload<B>` reads every file in the form, whatever its field.
+impl<S, B> FromRequest<S> for Upload<B>
+where
+    B: Bucket,
+    S: Send + Sync,
+    BucketStore<B>: FromRef<S>,
+{
+    type Rejection = FileError;
+
+    async fn from_request(req: Request, state: &S) -> Result<Self, FileError> {
+        let form = FormReader::new(req, &[])?;
+        Ok(Upload::new(&form, 0, BucketStore::<B>::from_ref(state)))
+    }
+}
+
+fn contribution() -> doxa_docs::OperationContribution {
+    [
+        (
+            "400",
+            "The form is malformed, has no file, or has a part no upload reads",
+        ),
+        ("413", "A file is over its limit, or an upload has too many"),
+        ("415", "The bucket doesn't accept this type"),
+    ]
+    .into_iter()
+    .fold(
+        doxa_docs::OperationContribution::new(),
+        |c, (status, why)| c.with_response(doxa_docs::ResponseContribution::new(status, why)),
+    )
+}
+
+/// A `multipart/form-data` body with a binary field per `(name, directories)`; an array of them
+/// where the bucket takes directories.
+fn form_body<'a>(fields: impl Iterator<Item = (&'a str, bool)>) -> RequestBody {
+    use utoipa::openapi::request_body::RequestBodyBuilder;
+    use utoipa::openapi::schema::{ArrayBuilder, KnownFormat, ObjectBuilder, SchemaFormat, Type};
+    use utoipa::openapi::{ContentBuilder, Required};
+
+    let file = || {
+        ObjectBuilder::new()
+            .schema_type(Type::String)
+            .format(Some(SchemaFormat::KnownFormat(KnownFormat::Binary)))
+    };
+    let form = fields.fold(ObjectBuilder::new(), |form, (name, many)| {
+        let form = match many {
+            true => form.property(name, ArrayBuilder::new().items(file())),
+            false => form.property(name, file()),
+        };
+        form.required(name)
+    });
+    RequestBodyBuilder::new()
+        .content(
+            "multipart/form-data",
+            ContentBuilder::new().schema(Some(form)).build(),
+        )
+        .required(Some(Required::True))
+        .build()
+}
+
+impl<B> doxa_docs::DocOperationContribution for Upload<B> {
+    fn contribution() -> doxa_docs::OperationContribution {
+        contribution()
+    }
+}
+
+impl<B: Bucket> doxa_docs::DocRequestBody for Upload<B> {
+    fn describe(op: &mut Operation) {
+        op.request_body = Some(form_body([("file", B::DIRECTORIES)].into_iter()));
+    }
+}
+
+impl<F: UploadFields> doxa_docs::DocOperationContribution for Uploads<F> {
+    fn contribution() -> doxa_docs::OperationContribution {
+        contribution()
+    }
+}
+
+impl<F: UploadFields> doxa_docs::DocRequestBody for Uploads<F> {
+    fn describe(op: &mut Operation) {
+        let fields = F::NAMES.iter().copied().zip(F::DIRECTORIES.iter().copied());
+        op.request_body = Some(form_body(fields));
     }
 }
 
@@ -189,125 +511,9 @@ fn limited(field: Field<'static>, max: u64) -> impl Stream<Item = Result<Bytes, 
                 }
             }
             Ok(None) => None,
-            Err(e) => Some((Err(read_error(e, FileError::TooLarge { max })), None)),
+            Err(e) => Some((Err(FileError::Multipart(e)), None)),
         }
     })
-}
-
-/// `e`, or `over` when it's multer's size limit.
-fn read_error(e: multer::Error, over: FileError) -> FileError {
-    match e {
-        multer::Error::StreamSizeExceeded { .. } | multer::Error::FieldSizeExceeded { .. } => over,
-        e => FileError::Multipart(e),
-    }
-}
-
-impl<S, B> FromRequest<S> for Upload<B>
-where
-    B: Bucket,
-    S: Send + Sync,
-    BucketStore<B>: FromRef<S>,
-{
-    type Rejection = FileError;
-
-    async fn from_request(req: Request, state: &S) -> Result<Self, FileError> {
-        let bucket = BucketStore::<B>::from_ref(state);
-        let header = req
-            .headers()
-            .get(CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or_default();
-        let boundary = multer::parse_boundary(header)?;
-        let limits = Constraints::new()
-            .size_limit(SizeLimit::new().whole_stream(largest::<B>().saturating_add(TEXT_MAX)));
-        let mut form = multer::Multipart::with_constraints(
-            req.into_body().into_data_stream(),
-            boundary,
-            limits,
-        );
-        let text_over = || FileError::TextTooLarge { max: TEXT_MAX };
-        let mut text = Vec::new();
-        let mut text_bytes = 0u64;
-        while let Some(mut field) = form
-            .next_field()
-            .await
-            .map_err(|e| read_error(e, text_over()))?
-        {
-            let Some(filename) = field.file_name().map(str::to_owned) else {
-                let name = field.name().unwrap_or_default().to_owned();
-                text_bytes += name.len() as u64;
-                if text_bytes > TEXT_MAX {
-                    return Err(text_over());
-                }
-                let mut value = Vec::new();
-                while let Some(chunk) = field
-                    .chunk()
-                    .await
-                    .map_err(|e| read_error(e, text_over()))?
-                {
-                    text_bytes += chunk.len() as u64;
-                    if text_bytes > TEXT_MAX {
-                        return Err(text_over());
-                    }
-                    value.extend_from_slice(&chunk);
-                }
-                text.push((name, String::from_utf8_lossy(&value).into_owned()));
-                continue;
-            };
-            let content_type = field.content_type().map_or_else(
-                || "application/octet-stream".to_owned(),
-                ToString::to_string,
-            );
-            if !accepts(B::ACCEPT, &content_type) {
-                return Err(FileError::Unsupported(content_type));
-            }
-            return Ok(Upload {
-                max: limit::<B>(&content_type),
-                field,
-                bucket,
-                filename: Some(filename).filter(|f| !f.is_empty()),
-                content_type,
-                text,
-            });
-        }
-        Err(FileError::Missing)
-    }
-}
-
-impl<B> doxa_docs::DocOperationContribution for Upload<B> {
-    fn contribution() -> doxa_docs::OperationContribution {
-        [
-            ("400", "The form is malformed or has no file"),
-            ("413", "The file, or the text before it, is over its limit"),
-            ("415", "The bucket doesn't accept this type"),
-        ]
-        .into_iter()
-        .fold(
-            doxa_docs::OperationContribution::new(),
-            |c, (status, why)| c.with_response(doxa_docs::ResponseContribution::new(status, why)),
-        )
-    }
-}
-
-impl<B> doxa_docs::DocRequestBody for Upload<B> {
-    fn describe(op: &mut Operation) {
-        use utoipa::openapi::request_body::RequestBodyBuilder;
-        use utoipa::openapi::schema::{KnownFormat, ObjectBuilder, SchemaFormat, Type};
-        use utoipa::openapi::{ContentBuilder, Required};
-
-        let file = ObjectBuilder::new()
-            .schema_type(Type::String)
-            .format(Some(SchemaFormat::KnownFormat(KnownFormat::Binary)));
-        let form = ObjectBuilder::new().property("file", file).required("file");
-        let body = RequestBodyBuilder::new()
-            .content(
-                "multipart/form-data",
-                ContentBuilder::new().schema(Some(form)).build(),
-            )
-            .required(Some(Required::True))
-            .build();
-        op.request_body = Some(body);
-    }
 }
 
 #[cfg(test)]
@@ -373,5 +579,32 @@ mod tests {
                 "fail_parts={fail_parts} finish={finish}"
             );
         }
+    }
+
+    #[test]
+    fn a_path_keeps_its_directory_only_where_the_bucket_takes_one() {
+        struct Flat;
+        impl Bucket for Flat {
+            const PREFIX: &'static str = "f";
+        }
+        struct Tree;
+        impl Bucket for Tree {
+            const PREFIX: &'static str = "t";
+            const DIRECTORIES: bool = true;
+        }
+        let some = |s: &str| Some(s.to_owned());
+        assert_eq!(split_path::<Flat>("a.png").unwrap(), (some("a.png"), None));
+        assert!(matches!(
+            split_path::<Flat>("x/a.png"),
+            Err(FileError::Directory)
+        ));
+        assert_eq!(
+            split_path::<Tree>("./x//y\\a.png").unwrap(),
+            (some("a.png"), some("x/y/a.png"))
+        );
+        assert!(matches!(
+            split_path::<Tree>("x/../../a"),
+            Err(FileError::Path(_))
+        ));
     }
 }

@@ -14,7 +14,9 @@ pub use save::__pending;
 pub use save::{FileField, HasFiles, SaveWithFiles};
 pub use store::BucketStore;
 pub use stored::{PendingFile, StoredFile};
-pub use upload::Upload;
+#[doc(hidden)]
+pub use upload::{FormReader, UploadFields, UploadSet, Uploads};
+pub use upload::{Upload, UploadFile};
 
 use std::collections::BTreeMap;
 
@@ -36,6 +38,10 @@ pub trait Bucket: Send + Sync + 'static {
     const ACCEPT: &'static [&'static str] = &["*/*"];
     /// Limits in bytes for particular types, matched as in `ACCEPT`; the first match wins.
     const LIMITS: &'static [(&'static str, u64)] = &[];
+    /// Whether one upload may carry many files, each with its path inside the directory.
+    const DIRECTORIES: bool = false;
+    /// The most files one upload carries when [`DIRECTORIES`](Self::DIRECTORIES) is on.
+    const MAX_FILES: usize = 1000;
 
     /// A new file's last key segment, after `PREFIX` and any prefix the route adds.
     fn key(filename: Option<&str>) -> String {
@@ -58,20 +64,32 @@ pub enum FileError {
     /// The body isn't `multipart/form-data`, or doesn't parse as it.
     #[error("malformed multipart body: {0}")]
     Multipart(#[from] multer::Error),
-    /// The form has no part with a filename.
+    /// The upload has no file.
     #[error("the form has no file")]
     Missing,
+    /// A part no upload reads: a text field, or a field name no `Upload` argument has.
+    #[error("the form has a part `{0}` no upload reads")]
+    Unexpected(String),
+    /// More than one file, or a nested path, for a bucket without `DIRECTORIES`.
+    #[error("this upload takes a single file, not a directory")]
+    Directory,
+    /// A path that climbs out of its directory.
+    #[error("`{0}` isn't a path inside the upload")]
+    Path(String),
+    /// An upload read after a later one, which skipped its files.
+    #[error("uploads are read in the order they're declared")]
+    OutOfOrder,
     /// Over the bucket's limit for its type.
     #[error("the file is over {max} bytes")]
     TooLarge {
         /// The bucket's limit for its type.
         max: u64,
     },
-    /// The text parts before the file are over their limit.
-    #[error("the form's text is over {max} bytes")]
-    TextTooLarge {
-        /// The limit on text parts.
-        max: u64,
+    /// More files than the bucket's `MAX_FILES`.
+    #[error("the upload has more than {max} files")]
+    TooMany {
+        /// The bucket's `MAX_FILES`.
+        max: usize,
     },
     /// Not one of the bucket's `ACCEPT` types.
     #[error("`{0}` isn't accepted here")]
@@ -105,7 +123,7 @@ const RESPONSES: &[(StatusCode, &str, &str)] = &[
     (
         StatusCode::PAYLOAD_TOO_LARGE,
         "file_too_large",
-        "The file, or the text before it, is over its limit",
+        "The file is over its limit, or the upload has too many",
     ),
     (
         StatusCode::UNSUPPORTED_MEDIA_TYPE,
@@ -122,15 +140,19 @@ const RESPONSES: &[(StatusCode, &str, &str)] = &[
 impl FileError {
     fn status(&self) -> StatusCode {
         match self {
-            FileError::Multipart(_) | FileError::Missing => StatusCode::BAD_REQUEST,
-            FileError::TooLarge { .. } | FileError::TextTooLarge { .. } => {
-                StatusCode::PAYLOAD_TOO_LARGE
-            }
+            FileError::Multipart(_)
+            | FileError::Missing
+            | FileError::Unexpected(_)
+            | FileError::Directory
+            | FileError::Path(_) => StatusCode::BAD_REQUEST,
+            FileError::TooLarge { .. } | FileError::TooMany { .. } => StatusCode::PAYLOAD_TOO_LARGE,
             FileError::Unsupported(_) => StatusCode::UNSUPPORTED_MEDIA_TYPE,
             FileError::Store(object_store::Error::NotFound { .. }) => StatusCode::NOT_FOUND,
-            FileError::Key(_) | FileError::Unsignable | FileError::Store(_) | FileError::Db(_) => {
-                StatusCode::INTERNAL_SERVER_ERROR
-            }
+            FileError::Key(_)
+            | FileError::OutOfOrder
+            | FileError::Unsignable
+            | FileError::Store(_)
+            | FileError::Db(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
 }
@@ -211,14 +233,6 @@ fn limit<B: Bucket>(content_type: &str) -> u64 {
         .map_or(B::MAX_BYTES, |&(_, max)| max)
 }
 
-/// `B`'s largest limit for any type.
-fn largest<B: Bucket>() -> u64 {
-    B::LIMITS
-        .iter()
-        .map(|&(_, max)| max)
-        .fold(B::MAX_BYTES, u64::max)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -245,7 +259,6 @@ mod tests {
         assert_eq!(limit::<B>("VIDEO/webm; codecs=vp9"), 20);
         assert_eq!(limit::<B>("image/png"), 5);
         assert_eq!(limit::<B>("text/plain"), 10);
-        assert_eq!(largest::<B>(), 30);
     }
 
     #[test]

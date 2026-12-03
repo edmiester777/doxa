@@ -46,6 +46,13 @@ impl ActiveModelBehavior for ActiveModel {}
 struct App {
     db: DatabaseConnection,
     avatars: BucketStore<Avatars>,
+    photos: BucketStore<Photos>,
+}
+
+impl FromRef<App> for BucketStore<Photos> {
+    fn from_ref(app: &App) -> Self {
+        app.photos.clone()
+    }
 }
 
 impl FromRef<App> for DatabaseConnection {
@@ -60,19 +67,52 @@ impl FromRef<App> for BucketStore<Avatars> {
     }
 }
 
-#[post("/users")]
+pub struct Photos;
+impl Bucket for Photos {
+    const PREFIX: &'static str = "photos";
+    const DIRECTORIES: bool = true;
+    const MAX_FILES: usize = 3;
+}
+
+#[post("/users/{name}")]
 async fn create_user(
     State(db): State<DatabaseConnection>,
-    upload: Upload<Avatars>,
+    Param(name): Param<String>,
+    avatar: Upload<Avatars>,
 ) -> Result<StatusCode, FileError> {
-    let name = upload.text("name").unwrap_or("someone").to_owned();
-    let file = upload.store_under("t1").await?;
+    let file = avatar.store_under("t1").await?;
     let user = ActiveModel {
         name: Set(name),
         avatar: Set(Some(file)),
         ..Default::default()
     };
     user.save_with_files(&db).await?;
+    Ok(StatusCode::CREATED)
+}
+
+/// Each stored file as `field:path`, in the order stored.
+#[post("/albums")]
+async fn create_album(
+    cover: Upload<Avatars>,
+    mut photos: Upload<Photos>,
+) -> Result<axum::Json<Vec<String>>, FileError> {
+    let cover = cover.store().await?;
+    let mut out = vec![format!("cover:{}", cover.filename().unwrap_or_default())];
+    while let Some(photo) = photos.next().await? {
+        let photo = photo.store().await?;
+        out.push(format!("photos:{}", photo.path().unwrap_or_default()));
+    }
+    Ok(axum::Json(out))
+}
+
+/// Reads its uploads backwards, which the second can't follow.
+#[post("/backwards")]
+async fn backwards(
+    cover: Upload<Avatars>,
+    photos: Upload<Photos>,
+) -> Result<StatusCode, FileError> {
+    photos.store().await?;
+    cover.store().await?;
     Ok(StatusCode::CREATED)
 }
 
@@ -103,24 +143,45 @@ async fn app() -> (axum::Router, utoipa::openapi::OpenApi, App, Arc<InMemory>) {
     let state = App {
         db,
         avatars: BucketStore::new(store.clone()),
+        photos: BucketStore::new(store.clone()),
     };
     let (router, api) = OpenApiRouter::<App>::new()
         .routes(routes!(create_user))
+        .routes(routes!(create_album))
+        .routes(routes!(backwards))
         .routes(routes!(get_avatar))
         .with_state(state.clone())
         .split_for_parts();
     (router, api, state, store)
 }
 
+/// An avatar `Me.PNG` for the user `name`.
 fn form(uri: &str, name: &str, content_type: &str, file: &[u8]) -> Request<Body> {
-    let mut body = format!(
-        "--XX\r\ncontent-disposition: form-data; name=\"name\"\r\n\r\n{name}\r\n\
-         --XX\r\ncontent-disposition: form-data; name=\"file\"; filename=\"Me.PNG\"\r\n\
-         content-type: {content_type}\r\n\r\n"
+    multipart(
+        &format!("{uri}/{name}"),
+        &[("avatar", "Me.PNG", content_type, file)],
     )
-    .into_bytes();
-    body.extend_from_slice(file);
-    body.extend_from_slice(b"\r\n--XX--\r\n");
+}
+
+/// A form of `(field, filename, content type, contents)` parts.
+fn multipart(uri: &str, parts: &[(&str, &str, &str, &[u8])]) -> Request<Body> {
+    let mut body = Vec::new();
+    for (field, filename, content_type, file) in parts {
+        let disposition = match *filename {
+            "" => format!("name=\"{field}\""),
+            f => format!("name=\"{field}\"; filename=\"{f}\""),
+        };
+        body.extend_from_slice(
+            format!(
+                "--XX\r\ncontent-disposition: form-data; {disposition}\r\n\
+                 content-type: {content_type}\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(file);
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(b"--XX--\r\n");
     Request::post(uri)
         .header(header::CONTENT_TYPE, "multipart/form-data; boundary=XX")
         .body(Body::from(body))
@@ -248,17 +309,85 @@ async fn a_type_with_its_own_limit_is_held_to_it_instead() {
 }
 
 #[tokio::test]
-async fn text_past_its_limit_is_refused_before_the_file() {
+async fn each_upload_reads_its_own_field_and_a_directory_keeps_its_paths() {
+    let (router, _, _, _) = app().await;
+    let req = multipart(
+        "/albums",
+        &[
+            ("cover", "c.png", "image/png", b"c"),
+            ("photos", "trip/a.jpg", "image/jpeg", b"a"),
+            ("photos", "trip/day2/b.jpg", "image/jpeg", b"b"),
+        ],
+    );
+    let resp = router.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body: Vec<String> =
+        serde_json::from_slice(&to_bytes(resp.into_body(), 1024).await.unwrap()).unwrap();
+    assert_eq!(
+        body,
+        ["cover:c.png", "photos:trip/a.jpg", "photos:trip/day2/b.jpg"]
+    );
+}
+
+#[tokio::test]
+async fn a_bucket_without_directories_refuses_a_nested_path_or_a_second_file() {
     let (router, _, _, store) = app().await;
-    let name = "a".repeat(64 << 10);
-    let resp = router
-        .oneshot(form("/users", &name, "image/png", b"x"))
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    let nested = multipart("/users/ada", &[("avatar", "me/a.png", "image/png", b"a")]);
+    let resp = router.clone().oneshot(nested).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     let body = to_bytes(resp.into_body(), 1024).await.unwrap();
-    assert!(String::from_utf8_lossy(&body).contains("text"), "{body:?}");
+    assert!(String::from_utf8_lossy(&body).contains("single file"));
+
+    let two = multipart(
+        "/albums",
+        &[
+            ("cover", "a.png", "image/png", b"a"),
+            ("cover", "b.png", "image/png", b"b"),
+        ],
+    );
+    let resp = router.oneshot(two).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     assert!(keys(&store).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_directory_past_max_files_is_refused() {
+    let (router, _, _, _) = app().await;
+    let mut parts = vec![("cover", "c.png", "image/png", &b"c"[..])];
+    parts.extend((0..4).map(|_| ("photos", "d/x.jpg", "image/jpeg", &b"x"[..])));
+    let resp = router.oneshot(multipart("/albums", &parts)).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+#[tokio::test]
+async fn text_fields_and_unknown_fields_are_refused() {
+    let (router, _, _, store) = app().await;
+    for parts in [
+        &[("name", "", "text/plain", &b"ada"[..])][..],
+        &[("other", "a.png", "image/png", b"a")],
+    ] {
+        let resp = router
+            .clone()
+            .oneshot(multipart("/users/ada", parts))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    }
+    assert!(keys(&store).await.is_empty());
+}
+
+#[tokio::test]
+async fn an_upload_read_after_a_later_one_is_a_server_error() {
+    let (router, _, _, _) = app().await;
+    let req = multipart(
+        "/backwards",
+        &[
+            ("cover", "c.png", "image/png", b"c"),
+            ("photos", "a.jpg", "image/jpeg", b"a"),
+        ],
+    );
+    let resp = router.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
 }
 
 #[tokio::test]
@@ -273,10 +402,13 @@ async fn a_type_the_bucket_doesnt_accept_is_refused() {
 }
 
 #[tokio::test]
-async fn the_route_documents_a_multipart_file_body() {
+async fn the_route_documents_a_field_per_upload_in_order() {
     let (_, api, _, _) = app().await;
-    let op = api.paths.paths["/users"].post.as_ref().unwrap();
+    let op = api.paths.paths["/albums"].post.as_ref().unwrap();
     let body = serde_json::to_value(op.request_body.as_ref().unwrap()).unwrap();
     let schema = &body["content"]["multipart/form-data"]["schema"];
-    assert_eq!(schema["properties"]["file"]["format"], "binary");
+    assert_eq!(schema["properties"]["cover"]["format"], "binary");
+    assert_eq!(schema["properties"]["photos"]["type"], "array");
+    assert_eq!(schema["properties"]["photos"]["items"]["format"], "binary");
+    assert_eq!(schema["required"], serde_json::json!(["cover", "photos"]));
 }

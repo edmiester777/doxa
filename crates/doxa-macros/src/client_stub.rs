@@ -73,6 +73,8 @@ enum Kind {
     Path,
     Plain,
     Body,
+    /// A part of the multipart body, under the argument's name.
+    Upload,
     Foreign,
 }
 
@@ -213,7 +215,8 @@ pub fn server_meta(
             "Json" => Some("json"),
             "Form" => Some("form"),
             "Bytes" => Some("bytes"),
-            "Multipart" | "Upload" => Some("multipart"),
+            "Multipart" => Some("multipart"),
+            "Upload" => Some("upload"),
             _ => None,
         })
         .map_or(
@@ -470,6 +473,17 @@ pub fn expand(route: &Route<'_>, item_fn: &ItemFn, extra: TokenStream) -> syn::R
                     quote!(.checked::<#wrapper, #ty>(::doxa::client::Arg::into_arg(#name))),
                 ))
             }
+            Arg::Sent {
+                name,
+                kind: Kind::Upload,
+                ..
+            } => {
+                let field = name.to_string();
+                Some((
+                    quote!(#name: impl ::doxa::client::UploadSource),
+                    quote!(.upload(#field, #name)),
+                ))
+            }
             Arg::Sent { name, ty, .. } => Some((
                 quote!(#name: impl ::doxa::client::ArgFor<#ty>),
                 quote!(.arg::<#ty, _>(#name)),
@@ -496,10 +510,12 @@ pub fn expand(route: &Route<'_>, item_fn: &ItemFn, extra: TokenStream) -> syn::R
     let (probe_params, probe_pushes): (Vec<_>, Vec<_>) = args
         .iter()
         .filter_map(|a| match a {
-            Arg::Sent { name, ty, kind, .. } if *kind != Kind::Body => Some((
-                quote!(#name: impl ::doxa::client::ArgFor<#ty>),
-                quote!(.arg::<#ty, _>(#name)),
-            )),
+            Arg::Sent { name, ty, kind, .. } if !matches!(kind, Kind::Body | Kind::Upload) => {
+                Some((
+                    quote!(#name: impl ::doxa::client::ArgFor<#ty>),
+                    quote!(.arg::<#ty, _>(#name)),
+                ))
+            }
             _ => None,
         })
         .unzip();
@@ -702,9 +718,8 @@ fn classify(pat: &Pat, ty: &Type, index: usize) -> Arg {
         ("Json", Some(t)) => sent(Kind::Body, quote!(::doxa::client::Json<#t>)),
         ("Form", Some(t)) => sent(Kind::Body, quote!(::doxa::client::Form<#t>)),
         ("Bytes", None) => sent(Kind::Body, quote!(::doxa::client::Bytes)),
-        ("Multipart", None) | ("Upload", Some(_)) => {
-            sent(Kind::Body, quote!(::doxa::client::Multipart))
-        }
+        ("Multipart", None) => sent(Kind::Body, quote!(::doxa::client::Multipart)),
+        ("Upload", Some(_)) => sent(Kind::Upload, quote!(::doxa::client::Upload)),
         ("Granted", Some(_)) => match grant::instance_asset(ty) {
             Some(asset) => sent(Kind::Guard, quote!(::doxa::client::Granted<#asset>)),
             None => Arg::Dropped,
@@ -898,13 +913,17 @@ mod tests {
     }
 
     #[test]
-    fn an_upload_is_sent_as_a_multipart_form() {
+    fn an_upload_takes_a_file_sent_under_its_arguments_name() {
         let out = stub(
             "post",
             "/users",
-            quote! { async fn f(State(db): State<Db>, upload: Upload<Avatars>) {} },
+            quote! { async fn f(State(db): State<Db>, _avatar: Upload<Avatars>) {} },
         );
-        assert!(out.contains(":: doxa :: client :: Multipart"), "{out}");
+        assert!(
+            out.contains("avatar : impl :: doxa :: client :: UploadSource"),
+            "{out}"
+        );
+        assert!(out.contains(". upload (\"avatar\" , avatar)"), "{out}");
         assert!(!out.contains("Avatars"), "{out}");
     }
 

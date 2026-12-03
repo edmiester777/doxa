@@ -303,3 +303,20 @@ async fn bytes_and_multipart_bodies_reach_the_route() {
     let fields = upload_files(form).await.unwrap();
     assert_eq!(fields, ["title=2", "sheet:q3.csv=8"]);
 }
+
+#[tokio::test]
+async fn an_upload_takes_a_file_and_a_directory_by_path() {
+    install("viewer");
+    let dir = std::env::temp_dir().join(format!("shop-album-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("trip/day2")).unwrap();
+    std::fs::write(dir.join("cover.png"), "c").unwrap();
+    std::fs::write(dir.join("trip/a.jpg"), "a").unwrap();
+    std::fs::write(dir.join("trip/day2/b.jpg"), "b").unwrap();
+
+    let paths = upload_album(dir.join("cover.png"), dir.join("trip")).await;
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        paths.unwrap(),
+        ["cover.png", "trip/a.jpg", "trip/day2/b.jpg"]
+    );
+}

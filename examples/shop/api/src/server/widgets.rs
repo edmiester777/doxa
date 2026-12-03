@@ -143,6 +143,36 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for Caller {
     }
 }
 
+/// Album photos: a single cover, or a whole folder.
+pub struct Photos;
+
+impl doxa::files::Bucket for Photos {
+    const PREFIX: &'static str = "photos";
+    const ACCEPT: &'static [&'static str] = &["image/*"];
+    const DIRECTORIES: bool = true;
+}
+
+/// The cover's filename, then each photo's path; or the error that stopped them.
+pub async fn album_paths(
+    cover: doxa::files::Upload<Photos>,
+    mut photos: doxa::files::Upload<Photos>,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let result = async {
+        let cover = cover.store().await?;
+        out.push(cover.filename().unwrap_or_default().to_owned());
+        while let Some(photo) = photos.next().await? {
+            out.push(photo.store().await?.path().unwrap_or_default().to_owned());
+        }
+        Ok::<_, doxa::files::FileError>(())
+    }
+    .await;
+    if let Err(e) = result {
+        out.push(format!("error: {e}"));
+    }
+    out
+}
+
 /// Each field of `form` as `name=size`, or `name:file=size` for a file.
 pub async fn field_sizes(mut form: axum::extract::Multipart) -> Vec<String> {
     let mut fields = Vec::new();

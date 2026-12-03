@@ -121,6 +121,12 @@ pub async fn upload_files(form: Multipart) -> Json<Vec<String>> {
     Json(field_sizes(form).await)
 }
 
+/// Upload a cover and a folder of photos; answers the cover's name, then each photo's path.
+#[post("/api/albums")]
+pub async fn upload_album(cover: Upload<Photos>, photos: Upload<Photos>) -> Json<Vec<String>> {
+    Json(album_paths(cover, photos).await)
+}
+
 /// What happens to a widget, as it happens.
 #[get("/api/widgets/{name}/events")]
 pub async fn widget_events(

@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use crate::multipart::Multipart;
 use crate::transport::Payload;
+use crate::upload::UploadSource;
 
 /// A value that can stand in for a `T` argument: `T`, `&T`, `&str` for `String`, `&[T]` for `Vec<T>`.
 pub trait Arg<T> {
@@ -80,6 +81,8 @@ pub struct Outgoing {
     query: String,
     keys: Vec<Value>,
     body: Option<(Option<String>, Payload)>,
+    /// The `Upload` arguments' files so far, in the order the server reads them.
+    uploads: Option<Multipart>,
     headers: Vec<(String, String)>,
 }
 
@@ -157,6 +160,15 @@ impl Outgoing {
     /// Set a body the browser sends as it is, e.g. `FormData`.
     pub fn payload(&mut self, content_type: Option<String>, payload: Payload) {
         self.body = Some((content_type, payload));
+    }
+
+    /// Add `source`'s files to the multipart body under the field `name`.
+    pub fn upload(&mut self, name: &str, source: impl UploadSource) -> Result<(), String> {
+        let form = source.add_to(name, self.uploads.take().unwrap_or_default())?;
+        let (content_type, payload) = form.clone().encode()?;
+        self.uploads = Some(form);
+        self.payload(content_type, payload);
+        Ok(())
     }
 
     /// Set a form body.

@@ -344,6 +344,16 @@ fn route(
         }
         Some("bytes") => args.push(quote!(body: Bytes)),
         Some("multipart") => args.push(quote!(form: Multipart)),
+        Some("upload") => {
+            // `required` keeps the order the server reads the fields in; `properties` is sorted.
+            let fields = json("multipart/form-data")
+                .map(|s| s.required.clone())
+                .unwrap_or_default();
+            for field in fields {
+                let field = format_ident!("{field}");
+                args.push(quote!(#field: Upload<()>));
+            }
+        }
         _ => {}
     }
 

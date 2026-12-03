@@ -76,6 +76,17 @@ impl<R> Call<R> {
         self
     }
 
+    /// Add the files for the route's `Upload` argument `name`.
+    #[doc(hidden)]
+    pub fn upload(mut self, name: &str, source: impl crate::UploadSource) -> Self {
+        if self.refused.is_none() {
+            if let Err(e) = self.out.upload(name, source) {
+                self.refused = Some(Refused::Encode(e));
+            }
+        }
+        self
+    }
+
     /// Add an argument the route checks with `W`; if it fails, the call is refused unsent.
     #[doc(hidden)]
     pub fn checked<W, X>(mut self, value: W::Value) -> Self

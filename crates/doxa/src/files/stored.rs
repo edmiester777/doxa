@@ -22,13 +22,16 @@ pub(crate) struct Meta {
     /// The name it was uploaded under.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filename: Option<String>,
+    /// Where it sat in an uploaded directory, `filename` included.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
     /// Lowercase hex.
     pub sha256: String,
 }
 
 /// A file in bucket `B`, as a SeaORM column (JSON) and an API field.
 ///
-/// One fresh from [`Upload::store`](super::Upload::store) is deleted when its last copy drops,
+/// One fresh from [`UploadFile::store`](super::UploadFile::store) is deleted when its last copy drops,
 /// unless [`save_with_files`](super::SaveWithFiles::save_with_files) committed the row naming it.
 pub struct StoredFile<B> {
     pub(crate) meta: Meta,
@@ -63,6 +66,11 @@ impl<B> StoredFile<B> {
     /// The name it was uploaded under.
     pub fn filename(&self) -> Option<&str> {
         self.meta.filename.as_deref()
+    }
+
+    /// Where it sat in an uploaded directory, e.g. `photos/2024/a.jpg`.
+    pub fn path(&self) -> Option<&str> {
+        self.meta.path.as_deref()
     }
 
     /// SHA-256 of the contents, lowercase hex.
