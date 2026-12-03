@@ -599,6 +599,17 @@ impl InferredAttrs {
                                 >::new()
                                 .__describe(__op);
                             }
+                            {
+                                #[allow(unused_imports)]
+                                use ::doxa::__private::{
+                                    RequestBodyImplementedAdhoc as _,
+                                    RequestBodyMissingAdhoc as _,
+                                };
+                                ::doxa::__private::RequestBodyContribution::<
+                                    #arg_types_for_ops,
+                                >::new()
+                                .__describe(__op);
+                            }
                         )*
                         // Schemas referenced by the response body are
                         // already collected via `ApidocHandlerSchemas`

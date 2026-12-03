@@ -213,7 +213,7 @@ pub fn server_meta(
             "Json" => Some("json"),
             "Form" => Some("form"),
             "Bytes" => Some("bytes"),
-            "Multipart" => Some("multipart"),
+            "Multipart" | "Upload" => Some("multipart"),
             _ => None,
         })
         .map_or(
@@ -330,7 +330,17 @@ fn seen_extractor(ty: &Type) -> Option<(String, &Type)> {
         return seen_extractor(body);
     }
     let last = last_ident(ty)?;
-    if ["Json", "Form", "Query", "Path", "Bytes", "Multipart"].contains(&last.as_str()) {
+    if [
+        "Json",
+        "Form",
+        "Query",
+        "Path",
+        "Bytes",
+        "Multipart",
+        "Upload",
+    ]
+    .contains(&last.as_str())
+    {
         return Some((last, ty));
     }
     let inner = first_type_arg(ty)?;
@@ -692,7 +702,9 @@ fn classify(pat: &Pat, ty: &Type, index: usize) -> Arg {
         ("Json", Some(t)) => sent(Kind::Body, quote!(::doxa::client::Json<#t>)),
         ("Form", Some(t)) => sent(Kind::Body, quote!(::doxa::client::Form<#t>)),
         ("Bytes", None) => sent(Kind::Body, quote!(::doxa::client::Bytes)),
-        ("Multipart", None) => sent(Kind::Body, quote!(::doxa::client::Multipart)),
+        ("Multipart", None) | ("Upload", Some(_)) => {
+            sent(Kind::Body, quote!(::doxa::client::Multipart))
+        }
         ("Granted", Some(_)) => match grant::instance_asset(ty) {
             Some(asset) => sent(Kind::Guard, quote!(::doxa::client::Granted<#asset>)),
             None => Arg::Dropped,
@@ -883,6 +895,17 @@ mod tests {
         );
         assert!(!after.contains("CallerToken"), "{after}");
         assert!(after.contains("dry_run : false"), "{after}");
+    }
+
+    #[test]
+    fn an_upload_is_sent_as_a_multipart_form() {
+        let out = stub(
+            "post",
+            "/users",
+            quote! { async fn f(State(db): State<Db>, upload: Upload<Avatars>) {} },
+        );
+        assert!(out.contains(":: doxa :: client :: Multipart"), "{out}");
+        assert!(!out.contains("Avatars"), "{out}");
     }
 
     #[test]

@@ -107,6 +107,80 @@ mod paged;
 #[cfg(all(feature = "sea-orm", not(target_arch = "wasm32")))]
 pub use paged::Paged;
 
+#[cfg(all(feature = "files", not(target_arch = "wasm32")))]
+pub mod files;
+
+/// A route reads `Upload<B>` only under a state holding a `BucketStore<B>`:
+///
+/// ```
+/// # use axum::extract::FromRef;
+/// # use doxa::files::{Bucket, BucketStore, Upload};
+/// # struct Avatars;
+/// # impl Bucket for Avatars { const PREFIX: &'static str = "avatars"; }
+/// #[derive(Clone)]
+/// struct App { avatars: BucketStore<Avatars> }
+/// impl FromRef<App> for BucketStore<Avatars> {
+///     fn from_ref(app: &App) -> Self { app.avatars.clone() }
+/// }
+/// async fn upload(_: Upload<Avatars>) {}
+/// let _: axum::Router<App> = axum::Router::new().route("/", axum::routing::post(upload));
+/// ```
+///
+/// ```compile_fail
+/// # use doxa::files::{Bucket, Upload};
+/// # struct Avatars;
+/// # impl Bucket for Avatars { const PREFIX: &'static str = "avatars"; }
+/// #[derive(Clone)]
+/// struct App;
+/// async fn upload(_: Upload<Avatars>) {}
+/// let _: axum::Router<App> = axum::Router::new().route("/", axum::routing::post(upload));
+/// ```
+///
+/// and a `#[file(bucket = B)]` column holds `StoredFile<B>`:
+///
+/// ```
+/// # use doxa::files::{Bucket, Files, StoredFile};
+/// # use sea_orm::entity::prelude::*;
+/// # pub struct Avatars;
+/// # impl Bucket for Avatars { const PREFIX: &'static str = "avatars"; }
+/// #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel, Files)]
+/// #[sea_orm(table_name = "users")]
+/// pub struct Model {
+///     #[sea_orm(primary_key)]
+///     pub id: i32,
+///     #[file(bucket = Avatars)]
+///     pub avatar: Option<StoredFile<Avatars>>,
+/// }
+/// # #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+/// # pub enum Relation {}
+/// # impl ActiveModelBehavior for ActiveModel {}
+/// # fn main() {}
+/// ```
+///
+/// ```compile_fail
+/// # use doxa::files::{Bucket, Files, StoredFile};
+/// # use sea_orm::entity::prelude::*;
+/// # pub struct Avatars;
+/// # impl Bucket for Avatars { const PREFIX: &'static str = "avatars"; }
+/// # pub struct Docs;
+/// # impl Bucket for Docs { const PREFIX: &'static str = "docs"; }
+/// #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel, Files)]
+/// #[sea_orm(table_name = "users")]
+/// pub struct Model {
+///     #[sea_orm(primary_key)]
+///     pub id: i32,
+///     #[file(bucket = Docs)]
+///     pub avatar: Option<StoredFile<Avatars>>,
+/// }
+/// # #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+/// # pub enum Relation {}
+/// # impl ActiveModelBehavior for ActiveModel {}
+/// # fn main() {}
+/// ```
+#[cfg(all(feature = "files", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub mod files_diagnostics {}
+
 pub mod patch;
 #[cfg(any(feature = "macros", feature = "client"))]
 pub use doxa_macros::Patch;
