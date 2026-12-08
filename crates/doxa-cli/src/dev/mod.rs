@@ -165,13 +165,15 @@ fn load(cwd: PathBuf, opts: BuildOptions, console: &Console) -> Result<Loaded, S
     }
     let mut locals = Locals::default();
     siblings.iter().for_each(|(_, ws)| locals.push(ws.clone()));
-    if !opts.gallery {
-        let table = Locals::patch_table(&pipeline.workspace)?;
-        for a in &table.absent {
-            console.web().note(a);
-        }
-        locals.extend(table);
+    let table = match opts.gallery {
+        // The gallery runs no services, but still compiles against them.
+        true => Locals::all(&pipeline.workspace)?,
+        false => Locals::patch_table(&pipeline.workspace)?,
+    };
+    for a in &table.absent {
+        console.web().note(a);
     }
+    locals.extend(table);
     let locals = locals.refs();
     let foreign = siblings::watched(&pipeline.graph, &locals);
     let mut locks = Vec::new();

@@ -140,7 +140,7 @@ At startup `doxa dev` compiles up to four things at once, then starts each servi
 
 Every line a service prints is tagged with its name, and so is each rebuild. A compile error leaves the last good build running until the next save fixes it. Editing a service's shared routes rebuilds both the service and the page, against the local source: doxa patches the web app's git dependency for the session and restores `Cargo.lock` when it exits. A service inherits `doxa dev`'s environment, which a `.env` loaded with `init =` doesn't override.
 
-A library you're editing in another checkout goes under `patch`. Every workspace `doxa dev` builds, services included, then compiles against it:
+A library you're editing in another checkout goes under `patch`. Every workspace `doxa dev` builds, services included, then compiles against it. `doxa gallery` compiles against these and the services, without running them:
 
 ```toml
 [workspace.metadata.doxa.dev.patch]
