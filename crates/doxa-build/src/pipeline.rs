@@ -57,7 +57,7 @@ pub struct Pipeline {
     pub(crate) wasm_file: Option<String>,
     /// Modules split off the app wasm, as (hashed name, bytes).
     pub(crate) split_files: Vec<(String, Vec<u8>)>,
-    stories: Vec<stories::Story>,
+    stories: stories::Stories,
     hot: Option<hot::Base>,
     bundle: Option<BundleOutput>,
     pub(crate) stylesheets: Vec<(String, css::Built)>,
@@ -98,7 +98,7 @@ impl Pipeline {
             library: false,
             wasm_file: None,
             split_files: Vec::new(),
-            stories: Vec::new(),
+            stories: stories::Stories::default(),
             hot: None,
             bundle: None,
             stylesheets: Vec::new(),
@@ -176,9 +176,6 @@ impl Pipeline {
         // wasm-split builds its call graph from the relocations and finds functions by name;
         // only this crate links. Both are stripped from what ships.
         cmd.args(["--", "-C", "link-arg=--emit-relocs", "-C", "strip=none"]);
-        if self.opts.gallery {
-            cmd.args(["--cfg", "doxa_gallery"]);
-        }
         let records = if self.opts.hot {
             let records = hot::Records::new(&self.layout.stage())?;
             records.configure(&mut cmd, &self.web.lib_name)?;
@@ -213,7 +210,11 @@ impl Pipeline {
         }
         let mut original = std::fs::read(&wasm).at(&wasm)?;
         if self.opts.gallery {
-            self.stories = stories::stories(&original, &self.workspace.workspace_root);
+            self.stories = stories::stories(
+                &original,
+                &self.workspace.workspace_root,
+                &self.web.lib_name,
+            );
         }
         let splits = split::has_split_points(&original);
         let mut input = wasm.clone();
@@ -386,8 +387,9 @@ impl Pipeline {
         let entry = entry_dir.join("app.js");
         let split = !self.split_files.is_empty();
         let js = if self.opts.gallery {
-            let listed = serde_json::to_string(&self.stories).expect("json");
-            gallery_js(&rewritten, &islands, &wasm_file, &listed, split)
+            let listed = serde_json::to_string(&self.stories.shown).expect("json");
+            let hidden = serde_json::to_string(&self.stories.hidden).expect("json");
+            gallery_js(&rewritten, &islands, &wasm_file, &listed, &hidden, split)
         } else {
             entry_js(&rewritten, &islands, &wasm_file, split)
         };

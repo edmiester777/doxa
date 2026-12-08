@@ -107,6 +107,16 @@ You get a tree of stories by module and a canvas with phone, tablet and desktop 
 
 [Open the shop's gallery](https://edmiester777.github.io/doxa/gallery/) to try it: the stories above, plus React and npm interop, animations and a validated form.
 
+## Stories from other crates
+
+The gallery lists the served crate's own stories. To include those of a component library it depends on, import them once, anywhere in the crate:
+
+```rust
+doxa::ui::import_stories!(shop_kit, charts);
+```
+
+They show under their crate's modules (`shop_kit::buttons`, …), along with any stories those crates import in turn. Pass the name the crate goes by in code, not its package name.
+
 ## Test them
 
 The same functions mount in tests, so a story doubles as a fixture:

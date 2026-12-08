@@ -10,9 +10,10 @@ use crate::prelude::*;
 
 const PREFIX: &str = "__doxa_story_";
 
-/// Show the gallery over `glue`'s `#[story]` exports, described by `stories` (JSON).
+/// Show the gallery over `glue`'s `#[story]` exports, described by `stories` (JSON), except
+/// the export names in `hidden` (JSON).
 #[wasm_bindgen(js_name = "__doxa_gallery")]
-pub fn start(glue: JsValue, stories: &str) -> Result<(), JsError> {
+pub fn start(glue: JsValue, stories: &str, hidden: &str) -> Result<(), JsError> {
     let window = web_sys::window().ok_or_else(|| JsError::new("no window"))?;
     let document = window
         .document()
@@ -30,10 +31,13 @@ pub fn start(glue: JsValue, stories: &str) -> Result<(), JsError> {
         );
     }
 
+    let hidden: Vec<String> = serde_json::from_str(hidden)
+        .map_err(|e| JsError::new(&format!("the hidden list doesn't parse: {e}")))?;
     let names = js_sys::Reflect::own_keys(&glue)
         .map_err(|_| JsError::new("the bindings aren't an object"))?
         .iter()
         .filter_map(|k| k.as_string()?.strip_prefix(PREFIX).map(str::to_owned))
+        .filter(|n| !hidden.contains(n))
         .collect();
     let meta: Vec<StoryMeta> = serde_json::from_str(stories)
         .map_err(|e| JsError::new(&format!("the story list doesn't parse: {e}")))?;

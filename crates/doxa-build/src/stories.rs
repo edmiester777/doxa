@@ -1,5 +1,6 @@
 //! The `#[story]` list `doxa gallery` shows: each story's module, file and source.
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use serde::Serialize;
@@ -13,6 +14,17 @@ pub use parts::{Part, Snippet};
 
 /// The custom section `#[story]` writes `key\tname\tmodule\tfile\tline` lines into.
 const SECTION: &str = "doxa_stories";
+/// The custom section `import_stories!` writes `module\tcrate` lines into.
+const IMPORTS: &str = "doxa_story_imports";
+
+/// The stories in a gallery build, split by whether the gallery lists them.
+#[derive(Debug, Default)]
+pub struct Stories {
+    /// Those of the served crate and the crates it imports, sorted.
+    pub shown: Vec<Story>,
+    /// The export names of the rest.
+    pub hidden: Vec<String>,
+}
 
 /// One story, as the gallery page reads it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -33,15 +45,23 @@ pub struct Story {
     pub parts: Vec<Part>,
 }
 
-/// The stories in the linked `wasm`, their files read relative to `root`.
-pub fn stories(wasm: &[u8], root: &Path) -> Vec<Story> {
+/// The stories in the linked `wasm`, their files read relative to `root`; shown are those of
+/// crate `krate` and the crates it imports.
+pub fn stories(wasm: &[u8], root: &Path, krate: &str) -> Stories {
+    let imports = String::from_utf8_lossy(&split::custom_section(wasm, IMPORTS)).into_owned();
+    let visible = visible(&imports, krate);
     let mut sources = parts::Sources::default();
-    let mut out: Vec<Story> = String::from_utf8_lossy(&split::custom_section(wasm, SECTION))
+    let mut hidden = Vec::new();
+    let mut shown: Vec<Story> = String::from_utf8_lossy(&split::custom_section(wasm, SECTION))
         .lines()
         .filter_map(|l| {
             let mut f = l.split('\t');
             let (key, name, module, file) = (f.next()?, f.next()?, f.next()?, f.next()?);
             let line = f.next()?.parse().ok()?;
+            if !visible.contains(crate_of(module)) {
+                hidden.push(key.to_owned());
+                return None;
+            }
             let source = std::fs::read_to_string(root.join(file))
                 .ok()
                 .and_then(|text| source_of(&text, name, line))
@@ -57,9 +77,34 @@ pub fn stories(wasm: &[u8], root: &Path) -> Vec<Story> {
             })
         })
         .collect();
-    out.sort_by(|a, b| (&a.module, &a.title, &a.name).cmp(&(&b.module, &b.title, &b.name)));
-    out.dedup_by(|a, b| a.name == b.name);
-    out
+    shown.sort_by(|a, b| (&a.module, &a.title, &a.name).cmp(&(&b.module, &b.title, &b.name)));
+    shown.dedup_by(|a, b| a.name == b.name);
+    hidden.sort_unstable();
+    hidden.dedup();
+    Stories { shown, hidden }
+}
+
+fn crate_of(module: &str) -> &str {
+    module.split("::").next().unwrap_or(module)
+}
+
+/// `krate` and every crate it imports stories from, directly or through another.
+fn visible<'a>(imports: &'a str, krate: &'a str) -> HashSet<&'a str> {
+    let edges: Vec<(&str, &str)> = imports
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .map(|(module, imported)| (crate_of(module), imported))
+        .collect();
+    let mut seen = HashSet::from([krate]);
+    let mut todo = vec![krate];
+    while let Some(from) = todo.pop() {
+        for &(_, to) in edges.iter().filter(|(f, _)| *f == from) {
+            if seen.insert(to) {
+                todo.push(to);
+            }
+        }
+    }
+    seen
 }
 
 /// The text of the `#[story] fn name` nearest `line` in `text`, dedented.
@@ -138,14 +183,17 @@ fn empty() -> View { view! {} }
         assert_eq!(source_of(FILE, "missing", 1), None);
     }
 
-    fn section(body: &str) -> Vec<u8> {
+    /// A module of custom sections; each body under 128 bytes.
+    fn sections(of: &[(&str, &str)]) -> Vec<u8> {
         let mut wasm = b"\0asm\x01\0\0\0".to_vec();
-        let mut payload = vec![SECTION.len() as u8];
-        payload.extend_from_slice(SECTION.as_bytes());
-        payload.extend_from_slice(body.as_bytes());
-        wasm.push(0);
-        wasm.push(payload.len() as u8);
-        wasm.extend(payload);
+        for (name, body) in of {
+            let mut payload = vec![name.len() as u8];
+            payload.extend_from_slice(name.as_bytes());
+            payload.extend_from_slice(body.as_bytes());
+            wasm.push(0);
+            wasm.push(payload.len() as u8);
+            wasm.extend(payload);
+        }
         wasm
     }
 
@@ -153,9 +201,12 @@ fn empty() -> View { view! {} }
     fn stories_are_read_from_the_section_and_their_files() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("s.rs"), FILE).unwrap();
-        let wasm =
-            section("empty_1\tempty\tapp::inner\ts.rs\t5\nempty_2\tempty\tapp\tgone.rs\t1\n");
-        let got = stories(&wasm, dir.path());
+        let wasm = sections(&[(
+            SECTION,
+            "empty_1\tempty\tapp::inner\ts.rs\t5\nempty_2\tempty\tapp\tgone.rs\t1\n",
+        )]);
+        let Stories { shown: got, hidden } = stories(&wasm, dir.path(), "app");
+        assert!(hidden.is_empty());
         assert_eq!(got.len(), 2);
         assert_eq!(
             (got[0].module.as_str(), got[0].source.is_empty()),
@@ -171,5 +222,26 @@ fn empty() -> View { view! {} }
             "{}",
             got[1].source
         );
+    }
+
+    #[test]
+    fn only_the_crate_and_what_it_imports_are_shown() {
+        let dir = tempfile::tempdir().unwrap();
+        let wasm = sections(&[
+            (
+                SECTION,
+                "a_1\ta\tapp\tx.rs\t1\nk_1\tk\tkit::buttons\tx.rs\t1\n\
+                 c_1\tc\tcharts\tx.rs\t1\no_1\to\tother\tx.rs\t1\n",
+            ),
+            (IMPORTS, "app::stories\tkit\nkit\tcharts\nother\tapp\n"),
+        ]);
+        let got = stories(&wasm, dir.path(), "app");
+        let shown: Vec<&str> = got.shown.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(shown, ["a_1", "c_1", "k_1"]);
+        assert_eq!(got.hidden, ["o_1"]);
+
+        let alone = stories(&wasm, dir.path(), "charts");
+        assert_eq!(alone.shown.len(), 1);
+        assert_eq!(alone.hidden, ["a_1", "k_1", "o_1"]);
     }
 }

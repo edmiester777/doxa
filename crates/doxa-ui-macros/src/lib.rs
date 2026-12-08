@@ -119,27 +119,25 @@ pub fn story(_args: TokenStream, item: TokenStream) -> TokenStream {
     quote! {
         #item
 
-        #[allow(unexpected_cfgs)]
         const _: () = {
             // Used, so a story isn't dead code outside the gallery.
             let _ = #name;
-            #[cfg(all(doxa_gallery, target_arch = "wasm32"))]
-            #[::doxa::ui::__private::wasm_bindgen::prelude::wasm_bindgen(js_name = #export, wasm_bindgen = ::doxa::ui::__private::wasm_bindgen)]
-            pub fn __doxa_story(
-                host: ::doxa::ui::__private::web_sys::Element,
-            ) -> ::core::result::Result<::doxa::ui::__private::StoryHandle, ::doxa::ui::__private::wasm_bindgen::JsError> {
-                ::doxa::ui::__private::mount_story(host, #name)
-            }
+            ::doxa::ui::__gallery_only! {
+                #[::doxa::ui::__private::wasm_bindgen::prelude::wasm_bindgen(js_name = #export, wasm_bindgen = ::doxa::ui::__private::wasm_bindgen)]
+                pub fn __doxa_story(
+                    host: ::doxa::ui::__private::web_sys::Element,
+                ) -> ::core::result::Result<::doxa::ui::__private::StoryHandle, ::doxa::ui::__private::wasm_bindgen::JsError> {
+                    ::doxa::ui::__private::mount_story(host, #name)
+                }
 
-            // Read by `doxa gallery` for the story's place in the tree and its source.
-            #[cfg(all(doxa_gallery, target_arch = "wasm32"))]
-            const __DOXA_STORY_META: &str =
-                concat!(#key, "\t", #name_str, "\t", module_path!(), "\t", file!(), "\t", line!(), "\n");
-            #[cfg(all(doxa_gallery, target_arch = "wasm32"))]
-            #[used]
-            #[unsafe(link_section = "doxa_stories")]
-            static __DOXA_STORY: [u8; __DOXA_STORY_META.len()] =
-                ::doxa::ui::__private::story_meta(__DOXA_STORY_META);
+                // Read by `doxa gallery` for the story's place in the tree and its source.
+                const __DOXA_STORY_META: &str =
+                    concat!(#key, "\t", #name_str, "\t", module_path!(), "\t", file!(), "\t", line!(), "\n");
+                #[used]
+                #[unsafe(link_section = "doxa_stories")]
+                static __DOXA_STORY: [u8; __DOXA_STORY_META.len()] =
+                    ::doxa::ui::__private::story_meta(__DOXA_STORY_META);
+            }
         };
     }
     .into()

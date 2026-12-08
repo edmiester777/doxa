@@ -541,12 +541,13 @@ pub fn entry_js(glue: &Path, islands: &[PathBuf], wasm_file: &str, split: bool) 
 }
 
 /// The gallery's entry: [`entry_js`]'s imports, then doxa-ui's gallery over the glue and
-/// `stories`, the JSON list of [`Story`](crate::stories::Story).
+/// `stories`, the JSON list of [`Story`](crate::stories::Story); `hidden`, of export names.
 pub fn gallery_js(
     glue: &Path,
     islands: &[PathBuf],
     wasm_file: &str,
     stories: &str,
+    hidden: &str,
     split: bool,
 ) -> String {
     let lit = |p: &Path| serde_json::to_string(&js_path(p)).expect("json");
@@ -560,9 +561,10 @@ pub fn gallery_js(
     }
     js.push_str(SERVICES_JS);
     js.push_str(&format!(
-        "await init({{ module_or_path: new URL({}, import.meta.url) }});\nglue.__doxa_gallery(glue, {});\n",
+        "await init({{ module_or_path: new URL({}, import.meta.url) }});\nglue.__doxa_gallery(glue, {}, {});\n",
         serde_json::to_string(&format!("./{wasm_file}")).expect("json"),
-        serde_json::to_string(stories).expect("json")
+        serde_json::to_string(stories).expect("json"),
+        serde_json::to_string(hidden).expect("json")
     ));
     js
 }
@@ -699,6 +701,7 @@ mod tests {
             &[],
             "app-01.wasm",
             "[{\"name\":\"a\"}]",
+            "[\"b\"]",
             false,
         );
         assert!(
@@ -710,7 +713,7 @@ mod tests {
         assert!(
             js.ends_with(
                 "await init({ module_or_path: new URL(\"./app-01.wasm\", import.meta.url) });\n\
-             glue.__doxa_gallery(glue, \"[{\\\"name\\\":\\\"a\\\"}]\");\n"
+             glue.__doxa_gallery(glue, \"[{\\\"name\\\":\\\"a\\\"}]\", \"[\\\"b\\\"]\");\n"
             ),
             "{js}"
         );

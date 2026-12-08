@@ -76,6 +76,38 @@ pub const fn story_meta<const N: usize>(s: &str) -> [u8; N] {
     out
 }
 
+/// Its items in a `doxa gallery` build only; the feature, unlike a `--cfg`, reaches every crate.
+#[doc(hidden)]
+#[macro_export]
+#[cfg(all(feature = "gallery", target_arch = "wasm32"))]
+macro_rules! __gallery_only {
+    ($($item:item)*) => { $($item)* };
+}
+
+#[doc(hidden)]
+#[macro_export]
+#[cfg(not(all(feature = "gallery", target_arch = "wasm32")))]
+macro_rules! __gallery_only {
+    ($($item:item)*) => {};
+}
+
+/// Show these crates' `#[story]` functions in this crate's gallery, with those they import in
+/// turn: `import_stories!(ward_kit, charts);`. Takes the name the crate is used by in code.
+#[macro_export]
+macro_rules! import_stories {
+    ($($krate:ident),+ $(,)?) => {
+        $(#[allow(unused_imports)] use $krate as _;)+
+        $crate::__gallery_only! {
+            const _: () = {
+                const IMPORTS: &str = concat!($(module_path!(), "\t", stringify!($krate), "\n"),+);
+                #[used]
+                #[unsafe(link_section = "doxa_story_imports")]
+                static IMPORT: [u8; IMPORTS.len()] = $crate::__private::story_meta(IMPORTS);
+            };
+        }
+    };
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
