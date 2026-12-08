@@ -53,7 +53,7 @@ fn leaf(dom: &MemDom, name: &str) -> Option<NodeId> {
 }
 
 fn frame_src(dom: &MemDom) -> String {
-    let frame = dom.find_tag("iframe").expect("the canvas frame");
+    let frame = dom.find("title", "Story canvas").expect("the canvas frame");
     dom.attr(frame, "src").unwrap_or_default()
 }
 
@@ -75,6 +75,12 @@ fn the_tree_nests_stories_by_module_and_a_click_shows_one() {
         frame_src(&dom).contains("story=full_list"),
         "{}",
         frame_src(&dom)
+    );
+    let frame = dom.find_tag("iframe").unwrap();
+    assert!(
+        dom.attr(frame, "class")
+            .is_some_and(|c| c.contains("loading")),
+        "the frame stays faded until the new story reports in"
     );
     assert_eq!(
         dom.attr(leaf(&dom, "full_list").unwrap(), "aria-selected")

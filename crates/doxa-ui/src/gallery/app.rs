@@ -30,6 +30,8 @@ pub fn Gallery(entries: Vec<StoryMeta>, initial: Initial) -> View {
     let dark = state(initial.dark);
     let viewport = state(initial.viewport);
     let remount = state(0u64);
+    // The URL and theme of the frame on show; a new frame loads hidden beside it until it reports in.
+    let shown = state(None::<(String, bool)>);
     let query = state(String::new());
     let copied = state(false);
     let tab = state(0usize);
@@ -42,7 +44,7 @@ pub fn Gallery(entries: Vec<StoryMeta>, initial: Initial) -> View {
     let panel = stored("doxa-gallery:panel", || 260.0f64);
     let closed = stored("doxa-gallery:closed", Vec::<String>::new);
     let search = node_ref();
-    let frame = node_ref();
+    let canvas_ref = node_ref();
     let main = node_ref();
 
     let current = story.get();
@@ -133,11 +135,23 @@ pub fn Gallery(entries: Vec<StoryMeta>, initial: Initial) -> View {
         });
     }
     window_event("message", move |e: Event| {
-        if !from_frame(frame, &e) {
+        if !from_frame(canvas_ref, &e) {
             return;
         }
-        if let Some(Message::Key { key }) = message(&e) {
-            shortcut(&key);
+        match message(&e) {
+            Some(Message::Key { key }) => {
+                shortcut(&key);
+            }
+            Some(Message::Ready { search }) => {
+                let src = story
+                    .get()
+                    .map(|n| story_url(&n, dark.get(), remount.get()));
+                // A frame already replaced may still report in.
+                if let Some(src) = src.filter(|s| same_query(s, &search)) {
+                    shown.set(Some((src, dark.get())));
+                }
+            }
+            None => {}
         }
     });
 
@@ -362,15 +376,37 @@ pub fn Gallery(entries: Vec<StoryMeta>, initial: Initial) -> View {
             let style = size
                 .map(|(w, h)| format!("width:{w}px;height:{h}px"))
                 .unwrap_or_default();
+            let on_show = shown.get();
+            let loading = on_show.as_ref().map(|(s, _)| s) != Some(&src);
+            // The old frame first: keyed and in order, neither frame is moved, which would reload it.
+            let leaving = on_show.filter(|_| loading).map(|(s, d)| (s, d, true));
+            let frames = leaving
+                .into_iter()
+                .chain([(src, dark.get(), false)])
+                .map(|(src, dark, leaving)| {
+                    view! {
+                        <iframe
+                            key={src.clone()}
+                            title={if leaving { "Previous story" } else { "Story canvas" }}
+                            aria-hidden={leaving.to_string()}
+                            class:dark={dark}
+                            class:leaving={leaving}
+                            class:loading={!leaving && loading}
+                            style={style.clone()}
+                            src={SafeUrl::parse(&src).unwrap_or_else(|| SafeUrl::literal("?"))}
+                        />
+                    }
+                })
+                .collect::<View>();
             view! {
-                <div class="canvas" class:framed={size.is_some()}>
-                    <iframe
-                        ref={frame}
-                        title="Story canvas"
-                        class:dark={dark.get()}
-                        style={style}
-                        src={SafeUrl::parse(&src).unwrap_or_else(|| SafeUrl::literal("?"))}
-                    />
+                <div
+                    ref={canvas_ref}
+                    class="canvas"
+                    class:framed={size.is_some()}
+                    class:story-light={!dark.get()}
+                    class:story-dark={dark.get()}
+                >
+                    {frames}
                 </div>
             }
         }
@@ -737,27 +773,41 @@ fn replace_url(query: &str) {
     let _ = query;
 }
 
-/// Whether `e` is a message from the story frame.
-fn from_frame(frame: ElementRef, e: &Event) -> bool {
+/// Whether `e` is a message from one of the story frames in `canvas`.
+fn from_frame(canvas: ElementRef, e: &Event) -> bool {
     #[cfg(target_arch = "wasm32")]
     {
-        let window = frame
-            .get()
-            .and_then(|f| f.as_element::<web_sys::HtmlIFrameElement>())
-            .and_then(|f| f.content_window());
-        match (
+        use wasm_bindgen::JsCast;
+        let (Some(source), Some(frames)) = (
             e.as_::<web_sys::MessageEvent>().and_then(|m| m.source()),
-            window,
-        ) {
-            (Some(source), Some(window)) => js_sys::Object::is(&source, &window),
-            _ => false,
-        }
+            canvas
+                .get()
+                .and_then(|c| c.as_element::<web_sys::Element>())
+                .and_then(|c| c.query_selector_all("iframe").ok()),
+        ) else {
+            return false;
+        };
+        (0..frames.length())
+            .filter_map(|i| frames.get(i)?.dyn_into::<web_sys::HtmlIFrameElement>().ok())
+            .filter_map(|f| f.content_window())
+            .any(|w| js_sys::Object::is(&source, &w))
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let _ = (frame, e);
+        let _ = (canvas, e);
         false
     }
+}
+
+/// Whether two `?…` queries hold the same pairs, however each is encoded.
+fn same_query(a: &str, b: &str) -> bool {
+    let pairs = |q: &str| {
+        let mut p: Vec<(String, String)> =
+            serde_urlencoded::from_str(q.trim_start_matches('?')).unwrap_or_default();
+        p.sort();
+        p
+    };
+    pairs(a) == pairs(b)
 }
 
 fn message(e: &Event) -> Option<Message> {

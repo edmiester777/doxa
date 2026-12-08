@@ -87,11 +87,16 @@ kbd { font: 11px var(--mono); color: var(--muted); border: 1px solid var(--borde
 .tool:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .dims { font: 12px var(--mono); color: var(--faint); padding: 0 8px; }
 
-.canvas { flex: 1; min-height: 0; position: relative; overflow: auto; display: flex; background: var(--frame); }
+.canvas { flex: 1; min-height: 0; position: relative; overflow: auto; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); background: var(--frame); }
+.canvas.story-light:not(.framed) { background: #fff; }
+.canvas.story-dark:not(.framed) { background: #18191c; }
 .canvas.framed { background-color: var(--canvas); background-image: radial-gradient(var(--dot) 1px, transparent 1px); background-size: 16px 16px; padding: 28px; }
-.canvas iframe { border: 0; width: 100%; height: 100%; display: block; background: #fff; }
+/* The leaving and the loading frame share the one cell. */
+.canvas iframe { grid-area: 1 / 1; border: 0; width: 100%; height: 100%; display: block; background: #fff; transition: opacity .15s ease-out; }
 .canvas iframe.dark { background: #18191c; }
-.canvas.framed iframe { margin: auto; flex: none; border-radius: 10px; box-shadow: var(--shadow), 0 0 0 1px var(--border); transition: width .2s, height .2s; }
+.canvas.framed iframe { margin: auto; flex: none; border-radius: 10px; box-shadow: var(--shadow), 0 0 0 1px var(--border); transition: width .2s, height .2s, opacity .15s ease-out; }
+.canvas iframe.loading { opacity: 0; pointer-events: none; }
+.canvas iframe.leaving { opacity: 0; pointer-events: none; transition-duration: .1s; }
 
 .panel { height: var(--panel); min-height: 0; display: flex; flex-direction: column; border-top: 1px solid var(--border); flex: none; }
 .tabs { display: flex; align-items: center; gap: 4px; height: 40px; padding: 0 8px; border-bottom: 1px solid var(--border); flex: none; overflow-x: auto; scrollbar-width: none; }

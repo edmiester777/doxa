@@ -92,6 +92,8 @@ pub fn entries(mut names: Vec<String>, meta: Vec<StoryMeta>) -> Vec<StoryMeta> {
 pub(crate) enum Message {
     /// A gallery shortcut pressed while the story had focus.
     Key { key: String },
+    /// The frame loaded at `search` has mounted its story, or failed to.
+    Ready { search: String },
 }
 
 /// The keys the story frame forwards.
@@ -404,6 +406,13 @@ mod tests {
     fn messages_are_tagged_json() {
         let m: Message = serde_json::from_str(r#"{"doxa":"key","key":"t"}"#).unwrap();
         assert_eq!(m, Message::Key { key: "t".into() });
+        assert_eq!(
+            serde_json::to_string(&Message::Ready {
+                search: "?story=a".into()
+            })
+            .unwrap(),
+            r#"{"doxa":"ready","search":"?story=a"}"#
+        );
         assert_eq!(human("picker_three"), "Picker three");
     }
 }

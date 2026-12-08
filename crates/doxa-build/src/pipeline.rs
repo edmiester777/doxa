@@ -490,12 +490,12 @@ impl Pipeline {
                 &d.html_tags(),
             )
         } else {
-            let title = if self.opts.gallery {
-                "Stories"
+            if self.opts.gallery {
+                let tags = format!("{}{}", dist::GALLERY_THEME, d.html_tags());
+                dist::generated_html("Stories", &tags)
             } else {
-                &self.web.name
-            };
-            dist::generated_html(title, &d.html_tags())
+                dist::generated_html(&self.web.name, &d.html_tags())
+            }
         };
         let cache = self.layout.stage().join("compressed");
         dist::write(

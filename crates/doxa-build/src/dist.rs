@@ -131,6 +131,11 @@ pub fn inject(html: &str, tags: &str) -> String {
     format!("{}{}{}", &html[..at], tags, &html[at..])
 }
 
+/// Themes a story frame from its `?theme=` before the wasm loads, so a reload doesn't flash white.
+pub const GALLERY_THEME: &str = "<script>{const q=new URLSearchParams(location.search),\
+t=q.get(\"theme\");if(q.has(\"story\")&&(t===\"dark\"||t===\"light\")){\
+const r=document.documentElement;r.dataset.theme=t;r.style.colorScheme=t}}</script>\n";
+
 /// The `index.html` used when the web crate has none, with the `#app` that `doxa new` mounts on.
 pub fn generated_html(title: &str, tags: &str) -> String {
     format!(

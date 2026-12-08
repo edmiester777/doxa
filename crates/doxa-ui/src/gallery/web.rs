@@ -23,12 +23,15 @@ pub fn start(glue: JsValue, stories: &str, hidden: &str) -> Result<(), JsError> 
         serde_urlencoded::from_str(search.trim_start_matches('?')).unwrap_or_default();
     let get = |k: &str| pairs.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
     if let Some(name) = get("story") {
-        return show_story(
+        let shown = show_story(
             &glue,
             &document,
             name,
             get("theme").as_deref() == Some("dark"),
         );
+        // Even on failure, or the gallery keeps the frame hidden.
+        post(&Message::Ready { search });
+        return shown;
     }
 
     let hidden: Vec<String> = serde_json::from_str(hidden)
