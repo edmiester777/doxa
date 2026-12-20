@@ -87,8 +87,8 @@ validator = { version = "0.21", default-features = false }
 serde_valid = { version = "3.2", default-features = false }
 
 # OpenAPI
-utoipa = { version = ">=5, <7", features = ["macros", "uuid", "chrono"] }
-utoipa-axum = ">=0.2, <0.4"
+utoipa = { version = "5", features = ["macros", "uuid", "chrono"] }
+utoipa-axum = "0.2"
 
 # Proc macros
 proc-macro2 = "1"

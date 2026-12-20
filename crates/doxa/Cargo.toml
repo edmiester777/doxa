@@ -177,9 +177,8 @@ futures = { workspace = true }
 futures-core = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-# `mock` so the generated loader can be run and its query inspected
-# without a database.
-sea-orm = { workspace = true, features = ["mock"] }
+# `mock` inspects a generated loader's query; the `files` tests run on SQLite.
+sea-orm = { workspace = true, features = ["mock", "runtime-tokio", "sqlx-sqlite"] }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["full"] }
 tower = { workspace = true }

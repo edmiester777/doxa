@@ -79,13 +79,15 @@ struct JwtBody {
 impl OidcJwksValidator {
     /// Build a validator and eagerly fetch the keyset.
     ///
-    /// Returns [`AuthError::JwksFailed`] if the initial fetch fails so
-    /// startup observably blocks on a misconfigured `jwks_uri` instead of
-    /// silently degrading to per-request failures.
+    /// Returns [`AuthError::JwksFailed`] if the initial fetch fails, and panics if
+    /// nothing can verify a signature, so a misconfiguration shows at startup.
     pub async fn new(opts: OidcJwksOptions) -> Result<Self, AuthError> {
         // jsonwebtoken picks no provider when both are compiled in; the app's own choice wins.
         #[cfg(all(feature = "aws-lc-rs", feature = "rust-crypto"))]
         let _ = jsonwebtoken::crypto::aws_lc::DEFAULT_PROVIDER.install_default();
+        // Panics without a provider, which would otherwise wait for the first token.
+        let _ = DecodingKey::from_rsa_components("AQAB", "AQAB")
+            .and_then(|probe| jsonwebtoken::crypto::verify("", b"", &probe, Algorithm::RS256));
         let validator = Self {
             jwks_uri: opts.jwks_uri,
             issuer: opts.issuer,
@@ -266,6 +268,19 @@ mod tests {
     fn parse_algorithms_rejects_unknown_names() {
         let err = parse_algorithms(&["banana".to_string()]).expect_err("rejected");
         assert!(matches!(err, AuthError::InvalidToken(_)));
+    }
+
+    #[cfg(not(any(feature = "aws-lc-rs", feature = "rust-crypto")))]
+    #[tokio::test]
+    #[should_panic(expected = "CryptoProvider")]
+    async fn no_signature_verifier_panics_at_startup() {
+        let _ = OidcJwksValidator::new(OidcJwksOptions {
+            jwks_uri: "http://127.0.0.1:0/jwks".into(),
+            issuer: None,
+            audience: vec![],
+            algorithms: vec![Algorithm::RS256],
+        })
+        .await;
     }
 
     #[cfg(all(feature = "axum", any(feature = "aws-lc-rs", feature = "rust-crypto")))]
