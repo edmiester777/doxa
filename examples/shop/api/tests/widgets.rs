@@ -56,7 +56,7 @@ async fn a_route_is_called_like_a_function() {
 async fn a_route_with_no_arguments_is_called_too() {
     install("viewer");
     let version = shop_api::version().await.unwrap();
-    assert_eq!(version, "0.0.0");
+    assert_eq!(version, env!("CARGO_PKG_VERSION"));
 }
 
 #[tokio::test]

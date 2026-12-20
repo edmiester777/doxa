@@ -33,6 +33,10 @@
 //! | [`middleware`] | Axum auth middleware (validate → resolve → policy) | `axum` |
 //! | [`extractors`] | [`Auth`] axum extractor | `axum` |
 
+// The macros expand to `::doxa` paths.
+#[cfg(feature = "axum")]
+extern crate doxa_docs as doxa;
+
 pub mod claims;
 pub mod config;
 pub mod context;

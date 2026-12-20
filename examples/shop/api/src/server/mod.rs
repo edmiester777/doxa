@@ -129,7 +129,7 @@ pub fn signed_in(routes: Routes, state: &ShopState) -> Routes {
 pub fn api_doc() -> doxa::ApiDoc {
     doxa::ApiDocBuilder::new()
         .title("Shop")
-        .version("0.0.0")
+        .version(env!("CARGO_PKG_VERSION"))
         .bearer_security("bearer")
         .merge(doxa::spec())
         .build()

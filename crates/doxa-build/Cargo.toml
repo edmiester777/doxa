@@ -39,7 +39,7 @@ lightningcss = { version = "1.0.0-alpha.68", default-features = false, features 
 # Must equal the `wasm-bindgen` in the app's Cargo.lock; see `bindgen::WASM_BINDGEN_VERSION`.
 wasm-bindgen-cli-support = { version = "=0.2.117", optional = true }
 # Its walrus differs from wasm-bindgen's; they only exchange bytes.
-doxa-wasm-split = { path = "../doxa-wasm-split", version = "0.1.6", optional = true }
+doxa-wasm-split = { workspace = true, optional = true }
 anyhow = { version = "1", optional = true }
 # Hot-patching: the walrus doxa-wasm-split already uses, and subsecond's jump table.
 walrus = { version = "=0.23.3", optional = true }

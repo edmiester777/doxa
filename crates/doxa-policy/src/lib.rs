@@ -29,6 +29,10 @@
 //! | `scoped` | `ScopedTable` / `ScopedRow` / `DbLoadError` — SeaORM loaders (needs `sea-orm`) |
 //! | `residual` | `condition_from_residual` — a residual as a SeaORM `Condition` (needs `sea-orm`) |
 
+// The macros expand to `::doxa` paths.
+#[cfg(feature = "axum")]
+extern crate doxa_docs as doxa;
+
 pub mod capability;
 pub mod cedar_core;
 pub mod error;

@@ -15,7 +15,7 @@ default = ["axum", "audit", "uuid"]
 # extractor, and the `IntoResponse` impl on `AuthError`. Disable this
 # feature to use the framework-neutral pieces of the crate (Claims,
 # providers, Policy resolution) from a non-axum context.
-axum = ["dep:axum", "dep:doxa", "dep:tower", "dep:utoipa", "doxa-policy/axum"]
+axum = ["dep:axum", "dep:doxa-docs", "dep:tower", "dep:utoipa", "doxa-policy/axum"]
 # Optional audit integration: lets the auth middleware stamp actor
 # info onto an `AuditEventBuilder` and emit auth-failure events via an
 # `AuditLogger` handle carried on `AuthState`. Disable to drop
@@ -37,7 +37,7 @@ doxa-policy = { workspace = true }
 doxa-audit = { workspace = true, optional = true, default-features = false }
 doxa-protected = { workspace = true }
 doxa-wire = { workspace = true }
-doxa = { package = "doxa-docs", path = "../doxa-docs", version = "0.1.6", optional = true }
+doxa-docs = { workspace = true, default-features = true, optional = true }
 cedar-policy = { workspace = true }
 axum = { workspace = true, optional = true }
 http = { workspace = true }
