@@ -13,6 +13,7 @@ use crate::wire::quote;
 pub static LAB: Singleton<Lab> = Singleton::new(Lab::new);
 
 const CODE: &str = r#"#[dto]
+#[derive(garde::Validate)]
 pub struct Rename {
     #[garde(length(min = 1, max = 40))]
     pub name: String,

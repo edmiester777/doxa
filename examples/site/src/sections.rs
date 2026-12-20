@@ -333,6 +333,7 @@ fn AcrossRepos() -> View {
     let field = if on { "amount" } else { "total" };
     let billing = format!(
         "// ../billing
+#[dto]
 pub struct Invoice {{
     pub id: u32,
     pub {field}: u32,

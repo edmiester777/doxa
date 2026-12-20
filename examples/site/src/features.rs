@@ -232,7 +232,8 @@ fn filters<'a>(api: &'a Api, r: &'a Route) -> impl Iterator<Item = &'a Field> {
 
 const CALLS: &Demo = &Demo {
     file: "api/src/widgets.rs",
-    code: r#"pub struct Rename {
+    code: r#"#[dto]
+pub struct Rename {
     pub name: String,
 }
 
@@ -359,10 +360,13 @@ fn wired(a: impl IntoIterator<Item = usize>, b: impl IntoIterator<Item = usize>)
 
 const DOCS: &Demo = &Demo {
     file: "api/src/widgets.rs",
-    code: r#"pub struct Filter {
+    code: r#"#[dto(query)]
+pub struct Filter {
     pub contains: Option<String>,
 }
 
+#[dto]
+#[derive(thiserror::Error, ApiError)]
 pub enum WidgetError {
     #[error("the name is too short")]
     #[api(status = 400, code = "too_short")]
@@ -523,11 +527,15 @@ pub async fn rename_widget(
 
 const FORMS: &Demo = &Demo {
     file: "api/src/widgets.rs",
-    code: r#"pub struct Rename {
+    code: r#"#[dto]
+#[derive(garde::Validate)]
+pub struct Rename {
     #[garde(length(min = 1, max = 40))]
     pub name: String,
 }
 
+#[dto]
+#[derive(thiserror::Error, ApiError)]
 pub enum WidgetError {
 }
 
@@ -646,7 +654,8 @@ pub async fn rename_widget(
     },
 };
 
-const INVOICE: &str = r#"pub struct Invoice {
+const INVOICE: &str = r#"#[dto]
+pub struct Invoice {
     pub id: u32,
     pub total: u32,
 }
