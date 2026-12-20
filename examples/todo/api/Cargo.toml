@@ -27,3 +27,7 @@ embed = ["doxa/embed"]
 
 [package.metadata.doxa]
 server_only = ["src/server"]
+
+# Keeps it out of `cargo release`.
+[package.metadata.release]
+release = false

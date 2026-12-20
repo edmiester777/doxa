@@ -31,3 +31,7 @@ public = "../../assets"
 "highlight.js" = "^11"
 react = "^19"
 react-dom = "^19"
+
+# Keeps it out of `cargo release`.
+[package.metadata.release]
+release = false
