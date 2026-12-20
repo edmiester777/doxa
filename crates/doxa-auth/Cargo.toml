@@ -44,7 +44,6 @@ http = { workspace = true }
 jsonwebtoken = { workspace = true }
 reqwest = { workspace = true }
 sha2 = { workspace = true }
-hex = { workspace = true }
 cached = { workspace = true }
 inventory = { workspace = true, optional = true }
 async-trait = { workspace = true }
