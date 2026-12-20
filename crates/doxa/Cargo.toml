@@ -10,7 +10,7 @@ keywords = ["axum", "openapi", "fullstack", "wasm", "framework"]
 categories = ["web-programming::http-server", "web-programming", "wasm"]
 
 [features]
-default = ["docs", "macros", "docs-scalar", "trace", "policy-catalog", "auth-catalog"]
+default = ["docs", "macros", "docs-scalar", "trace", "policy-catalog", "auth-catalog", "aws-lc-rs", "tls"]
 
 # OpenAPI documentation, Scalar UI hosting, and the core doxa-docs
 # surface (ApiDocBuilder, MountDocsExt, ProblemDetails, etc.).
@@ -78,6 +78,13 @@ policy-catalog = ["doxa-policy?/catalog"]
 # the second without the first.
 auth-catalog = ["doxa-auth?/catalog"]
 
+# What verifies a JWT's signature under `auth`; one is needed, and with both on aws-lc-rs is used.
+aws-lc-rs = ["doxa-auth?/aws-lc-rs"]
+rust-crypto = ["doxa-auth?/rust-crypto"]
+# TLS for `auth` and `proxy`: reqwest's default backend, or the platform's.
+tls = ["doxa-auth?/tls", "doxa-docs?/tls"]
+native-tls = ["doxa-auth?/native-tls", "doxa-docs?/native-tls"]
+
 # SeaORM loaders for policy resources: the `ScopedRow` trait, and the
 # `#[resource(key)]` / `#[resource(scope)]` roles on
 # `#[derive(PolicyResource)]` that generate an impl of it. Pulls SeaORM
@@ -86,6 +93,12 @@ policy-sea-orm = ["policy", "macros", "doxa-policy/sea-orm", "doxa-docs/macros-s
 
 # `doxa::Paged`: `query.page(&db, &input)` answers a SeaORM query as a `doxa::Page`.
 sea-orm = ["dep:sea-orm"]
+
+# The database SeaORM and the audit migrations run on. SeaORM's runtime and TLS are the app's to
+# enable, on its own `sea-orm`.
+sqlx-mysql = ["sea-orm?/sqlx-mysql", "doxa-audit?/sqlx-mysql"]
+sqlx-postgres = ["sea-orm?/sqlx-postgres", "doxa-audit?/sqlx-postgres"]
+sqlx-sqlite = ["sea-orm?/sqlx-sqlite", "doxa-audit?/sqlx-sqlite"]
 
 # `doxa::files`: uploads streamed into an object store, kept once the row naming them commits.
 files = ["docs", "macros", "sea-orm", "dep:object_store", "dep:multer", "dep:sha2", "dep:uuid", "dep:serde_json", "dep:futures", "dep:tokio", "dep:tracing", "dep:utoipa", "dep:thiserror", "dep:async-trait"]
@@ -99,7 +112,7 @@ files-azure = ["files", "object_store/azure", "dep:url"]
 embed = ["docs", "doxa-docs/embed"]
 
 # `#[doxa::main]`: a server binary whose `start` command binds the port `doxa dev` gives it.
-main = ["docs", "dep:doxa-macros", "dep:clap", "dep:tokio", "dep:tracing"]
+main = ["docs", "dep:doxa-macros", "dep:clap", "dep:tokio", "tokio/macros", "tokio/net", "tokio/rt-multi-thread", "tokio/signal", "tokio/time", "dep:tracing"]
 
 client =["dep:doxa-client", "dep:doxa-macros"]
 # `doxa::client::oidc`: sign-in in the browser with authorization code and PKCE.
@@ -143,9 +156,9 @@ doxa-policy = { workspace = true, optional = true }
 axum = { workspace = true, optional = true }
 sea-orm = { workspace = true, optional = true }
 clap = { version = "4.5", features = ["derive", "env"], optional = true }
-tokio = { workspace = true, optional = true }
+tokio = { workspace = true, features = ["rt", "sync"], optional = true }
 tracing = { workspace = true, optional = true }
-object_store = { version = "0.13", optional = true }
+object_store = { version = ">=0.13, <0.15", optional = true }
 multer = { version = "3", optional = true }
 sha2 = { workspace = true, optional = true }
 uuid = { workspace = true, features = ["v7"], optional = true }
@@ -164,11 +177,10 @@ futures = { workspace = true }
 futures-core = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-# `mock` so the generated loader can be run and its query inspected
-# without a database.
-sea-orm = { workspace = true, features = ["mock"] }
+# `mock` inspects a generated loader's query; the `files` tests run on SQLite.
+sea-orm = { workspace = true, features = ["mock", "runtime-tokio", "sqlx-sqlite"] }
 thiserror = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["full"] }
 tower = { workspace = true }
 utoipa = { workspace = true }
 uuid = { workspace = true }

@@ -49,7 +49,7 @@ pub use oidc_introspection::{
     OidcIntrospectionOptions, OidcIntrospector, DEFAULT_INTROSPECTION_CACHE_CAPACITY,
     DEFAULT_INTROSPECTION_CACHE_TTL,
 };
-pub use oidc_jwks::{parse_algorithms, OidcJwksOptions, OidcJwksValidator};
+pub use oidc_jwks::{parse_algorithms, Algorithm, OidcJwksOptions, OidcJwksValidator};
 
 /// Output of [`TokenValidator::validate`].
 ///

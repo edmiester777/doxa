@@ -17,6 +17,10 @@ default = ["sea-orm"]
 # `AuditEvent`, `EventType`, `Outcome`) — useful for downstream
 # services that want to ship audit events to a different sink.
 sea-orm = ["dep:sea-orm", "dep:sea-orm-migration"]
+# The database the migrations run on. SeaORM's runtime and TLS are the app's to enable.
+sqlx-mysql = ["sea-orm-migration?/sqlx-mysql"]
+sqlx-postgres = ["sea-orm-migration?/sqlx-postgres"]
+sqlx-sqlite = ["sea-orm-migration?/sqlx-sqlite"]
 
 [dependencies]
 sea-orm = { workspace = true, optional = true }
@@ -26,8 +30,13 @@ doxa-docs = { workspace = true, default-features = false }
 http = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["rt", "sync"] }
 tower = { workspace = true }
 tracing = { workspace = true }
 chrono = { workspace = true }
 uuid = { workspace = true }
+
+[dev-dependencies]
+sea-orm = { workspace = true, features = ["mock", "runtime-tokio"] }
+sea-orm-migration = { workspace = true, features = ["sqlx-sqlite"] }
+tokio = { workspace = true, features = ["full"] }

@@ -11,4 +11,4 @@ keywords = ["doxa", "build"]
 categories = ["development-tools::build-utils"]
 
 [dependencies]
-toml = "0.9"
+toml = { workspace = true }

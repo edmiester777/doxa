@@ -186,9 +186,13 @@ This is a claim about that door only. An `AuthLayer` with no `AuditLayer` above 
 | `axum` | yes | Auth middleware, `Auth` / `Require` / `Granted` extractors, `IntoResponse` on errors |
 | `audit` | yes | Stamps actor info onto `AuditEventBuilder`, emits auth-failure events |
 | `uuid` | yes | `RouteKey` for `uuid::Uuid`, so a UUID `{id}` segment binds without a newtype |
+| `aws-lc-rs` | yes | Verifies JWT signatures with aws-lc-rs |
+| `rust-crypto` | no | Verifies them with the pure-Rust crates instead |
+| `tls` | yes | Reaches the identity provider through reqwest's default TLS |
+| `native-tls` | no | Uses the platform's TLS instead |
 | `catalog` | no | Self-registering action catalog, so `actions()` answers without a hand-maintained list |
 
-Disable `axum` to use the framework-neutral pipeline from non-axum contexts — `Granted` and everything around it lives behind that feature. Disable `audit` to drop `doxa-audit` from the dependency graph. `catalog` costs a life-before-main constructor per declared action; it is off here and turned on by the `doxa` facade's `auth-catalog` feature, which is on by default.
+Disable `axum` to use the framework-neutral pipeline from non-axum contexts — `Granted` and everything around it lives behind that feature. Disable `audit` to drop `doxa-audit` from the dependency graph. Validating a JWT needs one of `aws-lc-rs` and `rust-crypto`, and an `https` provider needs one of `tls` and `native-tls`. `catalog` costs a life-before-main constructor per declared action; it is off here and turned on by the `doxa` facade's `auth-catalog` feature, which is on by default.
 
 ## License
 

@@ -545,10 +545,9 @@ mod tests {
         }
 
         async fn complete(&mut self) -> object_store::Result<PutResult> {
-            Ok(PutResult {
-                e_tag: None,
-                version: None,
-            })
+            // Its fields differ across object_store versions, so a real store makes it.
+            let store = object_store::memory::InMemory::new();
+            store.put(&"done".into(), "".into()).await
         }
 
         async fn abort(&mut self) -> object_store::Result<()> {

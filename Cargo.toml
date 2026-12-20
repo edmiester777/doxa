@@ -70,7 +70,7 @@ serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 
 # Async runtime
-tokio = { version = "1", features = ["full"] }
+tokio = "1"
 async-trait = "0.1.92"
 futures = "0.3"
 futures-core = "0.3"
@@ -80,8 +80,8 @@ http = "1"
 http-body-util = "0.1"
 axum = { version = "0.8", features = ["json"] }
 tower = "0.5"
-reqwest = { version = "0.13", features = ["json", "form"] }
-tower-http = "0.6"
+reqwest = { version = ">=0.12, <0.14", default-features = false, features = ["charset", "http2", "json", "system-proxy"] }
+tower-http = ">=0.6, <0.8"
 garde = { version = "0.23", default-features = false }
 validator = { version = "0.21", default-features = false }
 serde_valid = { version = "3.2", default-features = false }
@@ -93,7 +93,7 @@ utoipa-axum = "0.2"
 # Proc macros
 proc-macro2 = "1"
 quote = "1"
-syn = { version = "2", features = ["full", "extra-traits"] }
+syn = { version = ">=2, <4", features = ["full", "extra-traits"] }
 paste = "1"
 
 # Distributed registration — capabilities declared anywhere in the
@@ -112,15 +112,16 @@ uuid = { version = "1", features = ["v4", "serde"] }
 bytes = "1"
 hex = "0.4"
 
-# ORM (optional, for doxa-audit SeaORM backend)
-sea-orm = { version = "2", features = ["sqlx-postgres", "sqlx-sqlite", "runtime-tokio-rustls", "macros", "with-json", "with-chrono"] }
-sea-orm-migration = { version = "2", features = ["sqlx-postgres", "sqlx-sqlite", "runtime-tokio-rustls"] }
+# ORM (optional). The database driver and its async runtime are the app's to enable.
+sea-orm = { version = "2", default-features = false, features = ["macros", "with-json", "with-chrono", "with-uuid"] }
+sea-orm-migration = { version = "2", default-features = false }
 
 # Auth / policy
-cached = { version = "0.59", features = ["async_tokio_rt_multi_thread"] }
+cached = { version = ">=2, <5", default-features = false, features = ["time_stores"] }
 cedar-policy = { version = "4", features = ["partial-eval"] }
-jsonwebtoken = { version = "10", features = ["aws_lc_rs"] }
-sha2 = "0.11"
+jsonwebtoken = ">=10, <13"
+sha2 = ">=0.10, <0.12"
+toml = ">=0.8, <2"
 
 # Secret management
 secrecy = "0.10"

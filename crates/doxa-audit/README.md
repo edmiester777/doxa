@@ -166,8 +166,9 @@ their audit trail; drop the ones yours never uses.
 | Feature | Default | Description |
 |---------|---------|-------------|
 | `sea-orm` | yes | SeaORM-backed persistence via `spawn_audit_writer` |
+| `sqlx-postgres`, `sqlx-mysql`, `sqlx-sqlite` | no | The database `Migrator` runs on; it fails with `BackendNotSupported` without its own |
 
-Disable `sea-orm` to consume only the channel surface and ship events to your own sink.
+Disable `sea-orm` to consume only the channel surface and ship events to your own sink. SeaORM's async runtime and TLS are yours to enable, on your own `sea-orm` dependency.
 
 ## License
 

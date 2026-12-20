@@ -16,8 +16,8 @@ thiserror = { workspace = true }
 doxa = { workspace = true, features = ["full"] }
 async-trait = { workspace = true }
 axum = { workspace = true }
-sea-orm = { workspace = true }
-tokio = { workspace = true }
+sea-orm = { workspace = true, features = ["runtime-tokio", "sqlx-sqlite"] }
+tokio = { workspace = true, features = ["full"] }
 
 [build-dependencies]
 doxa-role = { workspace = true }

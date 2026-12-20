@@ -343,9 +343,12 @@ async fn main() {
 | `audit` | A non-blocking audit log, filled in by a layer |
 | `protected` | `ProtectedString`, redacted everywhere |
 | `sea-orm` | Paged SeaORM queries |
+| `sqlx-postgres`, `sqlx-mysql`, `sqlx-sqlite` | The database SeaORM and the audit migrations run on |
+| `aws-lc-rs` (default), `rust-crypto` | What verifies a JWT's signature under `auth` |
+| `tls` (default), `native-tls` | How `auth` and `proxy` reach an `https` server |
 | `client`, `ui` | Typed calls and pages for the browser |
 | `main` | `#[doxa::main]`, a server binary `doxa dev` can run |
-| `full` | All of the server-side ones |
+| `full` | All of the server-side ones, without a database |
 
 ## Where next
 

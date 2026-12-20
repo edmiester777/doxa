@@ -14,8 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use cached::stores::TimedSizedCache;
-use cached::Cached;
+use cached::{Cached, LruTtlCache};
 use cedar_policy::{Authorizer, Context, Decision, Effect, Entities, PolicySet, Request};
 use serde_json::Value;
 use tokio::sync::Mutex;
@@ -54,7 +53,7 @@ pub const DEFAULT_TENANT_CACHE_CAPACITY: usize = 1024;
 /// Concurrent misses for one tenant share a load; failed loads aren't cached.
 #[derive(Clone)]
 pub struct TenantStoreCache {
-    inner: Arc<Mutex<TimedSizedCache<String, Arc<CedarStore>>>>,
+    inner: Arc<Mutex<LruTtlCache<String, Arc<CedarStore>>>>,
     /// One gate per tenant mid-load, dropped once nobody waits on it.
     loading: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
     ttl: Duration,
@@ -74,9 +73,14 @@ impl TenantStoreCache {
             "a TenantStoreCache holding no tenants would reload on every request",
         );
         Self {
-            inner: Arc::new(Mutex::new(TimedSizedCache::with_size_and_lifespan(
-                capacity, ttl,
-            ))),
+            inner: Arc::new(Mutex::new(
+                LruTtlCache::builder()
+                    .max_size(capacity)
+                    // `cached` rejects a zero TTL, which here means "always reload".
+                    .ttl(ttl.max(Duration::from_nanos(1)))
+                    .build()
+                    .expect("a nonzero size and ttl"),
+            )),
             loading: Arc::new(Mutex::new(HashMap::new())),
             ttl,
             capacity,
@@ -111,7 +115,7 @@ impl TenantStoreCache {
 
     /// Drop a single tenant's entry.
     pub async fn invalidate(&self, tenant_id: &str) {
-        self.inner.lock().await.cache_remove(&tenant_id.to_string());
+        let _ = self.inner.lock().await.cache_remove(&tenant_id.to_string());
     }
 
     /// A live entry, if there is one; never holds the lock across I/O.

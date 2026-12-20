@@ -95,4 +95,35 @@ jobs:
     - name: Install 1.94
       run: rustup toolchain install 1.94 --profile minimal
     - name: Check on the minimum supported Rust
+      env:
+        CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: fallback
       run: cargo +1.94 check --workspace --all-features
+
+  oldest:
+
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v4
+    - name: Resolve the oldest majors the ranges accept
+      run: |
+        cargo generate-lockfile
+        cargo update object_store --precise 0.13.2
+        cargo update reqwest@0.13 --precise 0.12.28
+        cargo update jsonwebtoken --precise 10.3.0
+        cargo update cached --precise 2.0.2
+        cargo update toml --precise 0.8.23
+        cargo update tower-http@0.7 --precise 0.6.11
+        cargo update object@0.41 --precise 0.37.3
+        cargo update brotli --precise 8.0.4
+        cargo update similar --precise 2.7.0
+        cargo update ansi-to-tui --precise 8.0.1
+        cargo update tikv-jemallocator --precise 0.6.1
+        cargo update roxmltree --precise 0.20.0
+        cargo update itertools@0.16 --precise 0.14.0
+    - name: Test on them
+      run: cargo test -p doxa -p doxa-docs -p doxa-policy -p doxa-auth --all-features --lib --tests
+    - name: Check the build tools on them
+      run: cargo check -p doxa-cli -p doxa-build -p doxa-fmt -p doxa-ui-macros -p doxa-wasm-split --all-features
+    - name: Test auth with nothing to verify a signature
+      run: cargo test -p doxa-auth --no-default-features --features axum --lib

@@ -29,17 +29,17 @@ cedar-policy = { workspace = true }
 cached = { workspace = true }
 inventory = { workspace = true, optional = true }
 async-trait = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
 thiserror = { workspace = true }
 axum = { workspace = true, optional = true }
-doxa-docs = { workspace = true, default-features = true, optional = true }
+doxa-docs = { workspace = true, features = ["docs-scalar", "macros", "trace"], optional = true }
 doxa-macros = { workspace = true, optional = true }
 sea-orm = { workspace = true, optional = true }
 http = { workspace = true, optional = true }
 utoipa = { workspace = true, optional = true }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt"] }
+tokio = { workspace = true, features = ["full"] }

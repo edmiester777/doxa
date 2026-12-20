@@ -130,4 +130,4 @@ audit.set_outcome(Outcome::Allowed);
 audit.emit();   // never blocks the caller
 ```
 
-Events land in the `doxa_audit_log` table through SeaORM. Turn off the `sea-orm` feature to ship them somewhere else.
+Events land in the `doxa_audit_log` table through SeaORM. Turn on the feature for your database, such as `sqlx-postgres`, so its migrations can run. Turn off the `sea-orm` feature to ship them somewhere else.

@@ -156,10 +156,7 @@ pub fn infer(item_fn: &ItemFn) -> InferredAttrs {
 /// the compiler will accept.
 fn strip_impl_trait(ty: Type) -> Type {
     match ty {
-        Type::ImplTrait(_) => Type::Tuple(syn::TypeTuple {
-            paren_token: syn::token::Paren::default(),
-            elems: syn::punctuated::Punctuated::new(),
-        }),
+        Type::ImplTrait(_) => syn::parse_quote!(()),
         Type::Path(mut tp) => {
             for seg in tp.path.segments.iter_mut() {
                 if let PathArguments::AngleBracketed(args) = &mut seg.arguments {

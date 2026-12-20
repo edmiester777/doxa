@@ -6,8 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
-use cached::stores::TimedSizedCache;
-use cached::Cached;
+use cached::{Cached, LruTtlCache};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -66,14 +65,21 @@ impl OidcIntrospector {
 
     /// The endpoint's verdict and the token's `exp`, if it sent one.
     async fn introspect(&self, token: &str) -> Result<(Lookup, Option<u64>), AuthError> {
+        // Encoded here because reqwest 0.13 gates `form` behind a feature 0.12 lacks.
+        let form = serde_urlencoded::to_string([
+            ("client_id", self.client_id.as_str()),
+            ("client_secret", self.client_secret.expose()),
+            ("token", token),
+        ])
+        .map_err(|e| AuthError::IntrospectionFailed(format!("request encoding failed: {e}")))?;
         let response = self
             .client
             .post(&self.introspection_url)
-            .form(&[
-                ("client_id", self.client_id.as_str()),
-                ("client_secret", self.client_secret.expose()),
-                ("token", token),
-            ])
+            .header(
+                http::header::CONTENT_TYPE.as_str(),
+                "application/x-www-form-urlencoded",
+            )
+            .body(form)
             .send()
             .await
             .map_err(|e| AuthError::IntrospectionFailed(format!("HTTP request failed: {e}")))?
@@ -162,17 +168,20 @@ struct Entry {
 /// Introspection results keyed by the token's SHA-256, so no token is held.
 #[derive(Clone)]
 struct ClaimCache {
-    inner: Arc<Mutex<TimedSizedCache<[u8; 32], Entry>>>,
+    inner: Arc<Mutex<LruTtlCache<[u8; 32], Entry>>>,
     ttl_secs: u64,
 }
 
 impl ClaimCache {
     fn new(ttl: Duration) -> Self {
         Self {
-            inner: Arc::new(Mutex::new(TimedSizedCache::with_size_and_lifespan(
-                DEFAULT_INTROSPECTION_CACHE_CAPACITY,
-                ttl,
-            ))),
+            inner: Arc::new(Mutex::new(
+                LruTtlCache::builder()
+                    .max_size(DEFAULT_INTROSPECTION_CACHE_CAPACITY)
+                    .ttl(ttl)
+                    .build()
+                    .expect("a nonzero size and ttl"),
+            )),
             ttl_secs: ttl.as_secs(),
         }
     }
@@ -181,7 +190,7 @@ impl ClaimCache {
         Sha256::digest(token.as_bytes()).into()
     }
 
-    fn lock(&self) -> MutexGuard<'_, TimedSizedCache<[u8; 32], Entry>> {
+    fn lock(&self) -> MutexGuard<'_, LruTtlCache<[u8; 32], Entry>> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -191,7 +200,7 @@ impl ClaimCache {
             .cache_get(key)
             .map(|entry| (entry.expires_at > now).then(|| entry.lookup.clone()))?;
         if fresh.is_none() {
-            cache.cache_remove(key);
+            let _ = cache.cache_remove(key);
         }
         fresh
     }
