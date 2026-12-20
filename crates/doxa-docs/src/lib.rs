@@ -248,6 +248,7 @@ pub use router_ext::OpenApiRouterExt;
 pub use spa::{Dist, EmbeddedFiles, MountSpaExt, Spa};
 pub use sse::{SseEventMeta, SseStream};
 
+#[cfg(feature = "docs-scalar")]
 pub use ui::{DeveloperTools, DocumentDownload, ScalarConfig, ScalarLayout, ScalarTheme};
 pub use valid::{InnerRejection, ValidRejection};
 
