@@ -63,6 +63,7 @@ pub const CATALOGUE: &[Known] = &[
     piece("ThemeToggle", &[], ""),
     section("LiveRoute"),
     section("CompiledTwice"),
+    section("Streaming"),
     section("CountTheEdits"),
     section("ReactBothWays"),
     section("AcrossRepos"),

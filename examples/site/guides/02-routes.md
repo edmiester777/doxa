@@ -260,7 +260,27 @@ async fn progress(Path(id): Path<u64>)
 }
 ```
 
-The spec says `text/event-stream`, lists the frame names (`started`, `tick`, `completed`) in the description and in an `x-sse-event-names` extension, and carries the payload schema. In the browser the same route is a stream you `.next().await`.
+The spec says `text/event-stream`, lists the frame names (`started`, `tick`, `completed`) in the description and in an `x-sse-event-names` extension, and carries the payload schema.
+
+In the browser the same route is a stream of the same enum, once both sides can see it ([API crates](07-api-crates.md)):
+
+```rust
+let mut events = progress(id).await?;
+while let Some(event) = events.next().await? {
+    match event {
+        Progress::Started { .. } => bar.set(0),
+        Progress::Tick { percent } => bar.set(percent),
+        Progress::Completed { .. } => bar.set(100),
+    }
+}
+```
+
+- Dropping the stream ends the request. An `effect` drops it when its component goes away.
+- Components that open the same `GET` stream share one connection.
+- `progress(id).await?.reconnect(Backoff::default())` opens it again after a drop. Events sent in between are lost, so read with `next_item()` and fetch again on `StreamItem::Connected`.
+- A `POST` can stream its answer too. It's sent once and never reopened, since that would repeat it.
+
+[See a stream run](https://edmiester777.github.io/doxa/features/streams).
 
 ## Services and layer stacks
 

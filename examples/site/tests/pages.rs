@@ -150,3 +150,96 @@ async fn a_part_shows_the_code_that_draws_it() {
     screen.role(Role::Button).name("ts/sky.js").click().await;
     shows("function sun(");
 }
+
+/// Let `ms` of the page's clock go by.
+async fn pass(screen: &Screen, ms: u64) {
+    for _ in 0..ms / 50 {
+        screen.settle().await;
+        screen.dom().advance(Duration::from_millis(50));
+    }
+    screen.settle().await;
+}
+
+fn says(screen: &Screen) -> String {
+    screen.dom().text(screen.dom().body())
+}
+
+#[tokio::test]
+async fn an_answer_streams_and_a_new_event_has_to_be_handled() {
+    let screen = open();
+    navigate(FeaturePage::route("streams"));
+    let press = |name| screen.role(Role::Button).name(name).click();
+    press("Ask").await;
+    pass(&screen, 9000).await;
+    let page = says(&screen);
+    assert!(
+        page.contains("Maya did") || page.contains("Two are."),
+        "{page}"
+    );
+    assert!(page.contains(r#"{"event":"done"}"#), "{page}");
+    assert!(!page.contains("Cite"), "{page}");
+
+    press("Add an event").await;
+    screen.settle().await;
+    assert!(says(&screen).contains("`Answer::Cite { .. }` not covered"));
+    press("Handle it in the page").await;
+    pass(&screen, 9000).await;
+    let page = says(&screen);
+    assert!(
+        page.contains("Answer::Cite { title } => cite(&title),"),
+        "{page}"
+    );
+    assert!(page.contains(r#"{"event":"cite""#), "{page}");
+}
+
+#[tokio::test]
+async fn stopping_an_answer_ends_it_there() {
+    let screen = open();
+    navigate(FeaturePage::route("streams"));
+    screen.role(Role::Button).name("Ask").click().await;
+    pass(&screen, 2500).await;
+    screen.role(Role::Button).name("Stop").click().await;
+    screen.settle().await;
+    let stopped = says(&screen);
+    assert!(stopped.contains("request closed by the page"), "{stopped}");
+    pass(&screen, 3000).await;
+    assert!(!says(&screen).contains(r#"{"event":"done"}"#));
+}
+
+#[tokio::test]
+async fn components_share_a_connection_and_get_it_back() {
+    let screen = open();
+    navigate(FeaturePage::route("streams"));
+    let press = |name| screen.role(Role::Button).name(name).click();
+    press("Add a component").await;
+    pass(&screen, 2000).await;
+    let page = says(&screen);
+    assert!(page.contains("1open connection"), "{page}");
+    assert_eq!(page.matches("placed #1041").count(), 4, "{page}");
+    press("Cut the line").await;
+    pass(&screen, 300).await;
+    assert!(says(&screen).contains("0open connections"));
+    pass(&screen, 2500).await;
+    let page = says(&screen);
+    assert!(page.contains("1open connection"), "{page}");
+    navigate(GuidesPage::route());
+    screen.settle().await;
+    navigate(FeaturePage::route("streams"));
+    pass(&screen, 200).await;
+    assert!(says(&screen).contains("1open connection"));
+}
+
+#[tokio::test]
+async fn an_answer_left_halfway_is_asked_again() {
+    let screen = open();
+    navigate(FeaturePage::route("streams"));
+    screen.role(Role::Button).name("Ask").click().await;
+    pass(&screen, 2500).await;
+    navigate(GuidesPage::route());
+    pass(&screen, 1000).await;
+    navigate(FeaturePage::route("streams"));
+    pass(&screen, 9000).await;
+    let page = says(&screen);
+    assert_eq!(page.matches(r#"{"event":"thinking"}"#).count(), 1, "{page}");
+    assert_eq!(page.matches(r#"{"event":"done"}"#).count(), 1, "{page}");
+}

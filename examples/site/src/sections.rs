@@ -11,6 +11,7 @@ use crate::home::Frame;
 use crate::lab::LiveRoute;
 use crate::play::read::Comp;
 use crate::sky::{Canvas, Scene};
+use crate::stream::Asking;
 use crate::{outside, GuidePage, GuidesPage, START, VERSION};
 
 /// The section `c` names, under its title.
@@ -25,6 +26,16 @@ pub fn part(c: &Comp, at: Frame) -> View {
             "The server build keeps the body. The browser build drops it and sends the request \
              instead. Nothing is generated, so nothing goes stale.",
             view! { <CompiledTwice/> },
+        ),
+        "Streaming" => (
+            "Return a stream, and the page reads it as your own enum. Ask something, then add an \
+             event the page doesn’t know about.",
+            view! {
+                <Asking/>
+                <p class="onto">
+                    <Link to={FeaturePage::route("streams")}>"More about streams"</Link>
+                </p>
+            },
         ),
         "CountTheEdits" => (
             "The same feature twice: a typical stack with its files kept in step by hand, and \

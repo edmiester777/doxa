@@ -19,6 +19,7 @@ mod rules;
 pub mod scan;
 pub mod sections;
 mod sky;
+pub mod stream;
 mod term;
 mod wire;
 
@@ -60,6 +61,7 @@ fn highlight_all() {
 
 /// Everything the browser runs, ready to mount.
 pub fn app() -> App {
+    stream::serve();
     let router = Router::new()
         .layout::<Shell>(|r| {
             r.page::<home::Home>()

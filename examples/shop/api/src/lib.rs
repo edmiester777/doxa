@@ -1,5 +1,6 @@
 //! The shop: every route, served off wasm and called from the browser.
 
+pub mod assistant;
 pub mod orders;
 pub mod widgets;
 

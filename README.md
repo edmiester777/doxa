@@ -73,6 +73,51 @@ The API reference at `/docs` is read from the same signatures:
 
 ![A route in the API reference doxa serves at /docs, with its parameter, its 200 and its 404](/.github/media/docs.png)
 
+## Streams are routes too
+
+A route can answer with a stream of your own events, such as an AI reply as it's written:
+
+```rust
+#[dto]
+#[derive(SseEvent)]
+#[serde(tag = "event", content = "data", rename_all = "snake_case")]
+pub enum Answer {
+    Thinking,
+    Tool { name: String },
+    Token { text: String },
+    Cite { title: String },
+    Done,
+}
+
+/// Answer a question as it's written.
+#[post("/api/ask")]
+pub async fn ask(
+    State(catalog): State<Catalog>,
+    Json(question): Json<Question>,
+) -> SseStream<Answer, Answers> {
+    SseStream::new(catalog.answer(question))
+}
+```
+
+The page calls it like any other route and gets the same enum back, one event at a time:
+
+```rust
+let mut events = ask(question).await?;
+while let Some(event) = events.next().await? {
+    match event {
+        Answer::Thinking => note("Thinking"),
+        Answer::Tool { name } => note(&name),
+        Answer::Token { text } => say(&text),
+        Answer::Cite { title } => cite(&title),
+        Answer::Done => note("Done"),
+    }
+}
+```
+
+Add an event, and every `match` that doesn't handle it stops compiling. Drop the stream, and the request ends. Components that open the same `GET` stream share one connection, and `.reconnect(Backoff::default())` brings it back after a drop. File uploads and downloads stream as well.
+
+**[Watch one run](https://edmiester777.github.io/doxa/features/streams)**
+
 ## Many repos, one compiler
 
 The backend doesn't have to live in the same repo. List your services, and `doxa dev` builds, starts and watches each one from its own checkout, next to the page:
@@ -203,7 +248,8 @@ async fn main() {
 
 | | |
 |---|---|
-| **[Routes and docs](https://edmiester777.github.io/doxa/guides/routes)** | OpenAPI from signatures, typed errors, paging, Server-Sent Events |
+| **[Routes and docs](https://edmiester777.github.io/doxa/guides/routes)** | OpenAPI from signatures, typed errors, paging |
+| **[Streams](https://edmiester777.github.io/doxa/features/streams)** | Server-Sent Events as your own enum, on both ends |
 | **[Routes as functions](https://edmiester777.github.io/doxa/guides/api-crates)** | Call the server from the browser, with caching and shared validation |
 | **[Pages](https://edmiester777.github.io/doxa/guides/pages)** | `view!`, hooks, a router, forms, and tests without a browser |
 | **[Database](https://edmiester777.github.io/doxa/guides/database)** | SeaORM behind your routes, from query to typed error |
@@ -223,7 +269,7 @@ Smallest first:
 
 - What `doxa new` writes: one route and one page.
 - [`examples/todo`](https://github.com/edmiester777/doxa/tree/main/examples/todo): SQLite, a validated form, a permission and a page test.
-- [`examples/shop`](https://github.com/edmiester777/doxa/tree/main/examples/shop): per-object guards, streams, uploads, stories and React interop.
+- [`examples/shop`](https://github.com/edmiester777/doxa/tree/main/examples/shop): per-object guards, an answer streamed as it's written, uploads, stories and React interop.
 - [`examples/site`](https://github.com/edmiester777/doxa/tree/main/examples/site): the website above, built with doxa.
 
 ## Why

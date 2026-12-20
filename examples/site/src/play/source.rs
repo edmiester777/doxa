@@ -19,6 +19,7 @@ fn Home() -> View {
 
         <LiveRoute title="One route runs both halves"/>
         <CompiledTwice title="One function, compiled twice"/>
+        <Streaming title="Streams are routes too"/>
         <CountTheEdits title="Change one thing. Count the edits."/>
         <ReactBothWays title="React goes both ways"/>
         <AcrossRepos title="It holds across repos"/>

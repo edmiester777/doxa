@@ -7,6 +7,7 @@ use crate::diagram::Diagram;
 use crate::rules::{Rule, Value};
 use crate::scan::{Api, Broken, Field, Read, Route, Struct};
 use crate::sky::Band;
+use crate::stream::{Asking, Sharing};
 use crate::wire::{quote, Exchange, Went};
 use crate::{highlight_all, GuidePage, GuidesPage, NotFound};
 
@@ -15,12 +16,20 @@ pub struct Feature {
     pub name: &'static str,
     pub title: &'static str,
     pub lede: &'static str,
-    pub demo: &'static Demo,
+    pub demo: Shows,
     pub notes: [(&'static str, &'static str); 3],
     pub setup: Setup,
     pub also: Option<Also>,
     /// The guide to read next: its slug.
     pub guide: &'static str,
+}
+
+/// What a feature page demonstrates with.
+pub enum Shows {
+    /// Source that can be edited, and what's read from it.
+    Source(&'static Demo),
+    /// Something running, and the rest of the page under the notes.
+    Running(fn() -> View, fn() -> View),
 }
 
 /// Code under the notes: a heading, the language and the text.
@@ -36,9 +45,11 @@ pub struct Also {
 
 impl Feature {
     pub fn demos(&self) -> impl Iterator<Item = &'static Demo> {
-        [self.demo]
-            .into_iter()
-            .chain(self.also.as_ref().map(|a| a.demo))
+        let first = match self.demo {
+            Shows::Source(demo) => Some(demo),
+            Shows::Running(..) => None,
+        };
+        first.into_iter().chain(self.also.as_ref().map(|a| a.demo))
     }
 }
 
@@ -71,8 +82,16 @@ pub fn FeaturePage(slug: String) -> View {
     effect(&slug, async |_: &String| highlight_all());
     let guide = crate::GUIDES.iter().find(|g| g.slug == f.guide);
     view! {
-        <Band key={f.slug} title={f.title} lede={f.lede} phase={at as f64 / 4.0}/>
-        <Diagram key={f.slug} bench={at} board={0}/>
+        <Band
+            key={f.slug}
+            title={f.title}
+            lede={f.lede}
+            phase={at as f64 / (FEATURES.len() - 1) as f64}
+        />
+        {match f.demo {
+            Shows::Source(_) => view! { <Diagram key={f.slug} bench={at} board={0}/> },
+            Shows::Running(top, _) => view! { <section key={f.slug}>{top()}</section> },
+        }}
         <section class="notes">
             {f.notes.iter().map(|(h, p)| view! {
                 <div key={*h}>
@@ -81,6 +100,10 @@ pub fn FeaturePage(slug: String) -> View {
                 </div>
             }).collect::<View>()}
         </section>
+        {match f.demo {
+            Shows::Source(_) => ().into_view(),
+            Shows::Running(_, rest) => rest(),
+        }}
         {setup(f.setup)}
         {f.also.as_ref().map(|a| view! {
             <section class="sec">
@@ -844,7 +867,7 @@ pub const FEATURES: &[Feature] = &[
         name: "Typed calls",
         title: "Call the server like any other function",
         lede: "The route you wrote is already the client. In the browser its body is dropped, and the same name sends the request.",
-        demo: CALLS,
+        demo: Shows::Source(CALLS),
         notes: [
             ("Caching when you ask", "Add .cache(…) to a call, and every caller of that URL shares the answer."),
             ("Fresh after a change", "Renaming a widget makes lists that show it fetch again."),
@@ -859,7 +882,7 @@ pub const FEATURES: &[Feature] = &[
         name: "API docs",
         title: "Docs that can’t fall behind",
         lede: "The reference at /docs is read from your signatures and comments. You keep no spec file and no list of routes.",
-        demo: DOCS,
+        demo: Shows::Source(DOCS),
         notes: [
             ("Try it from the page", "Send a request to any route from the reference itself."),
             ("Standard OpenAPI", "The document works with any tool that reads OpenAPI."),
@@ -874,7 +897,7 @@ pub const FEATURES: &[Feature] = &[
         name: "Permissions",
         title: "One check, on the server and in the page",
         lede: "Put the permission in the signature. The server enforces it, the docs show it, and the page asks it before offering a button.",
-        demo: PERMISSIONS,
+        demo: Shows::Source(PERMISSIONS),
         notes: [
             ("Per record", "Rules can depend on the widget itself, not only on the role."),
             ("Cedar policies", "Keep policies in your own store, separate from the code they guard."),
@@ -889,7 +912,7 @@ pub const FEATURES: &[Feature] = &[
         name: "Forms and errors",
         title: "The form and the server check the same rule",
         lede: "Write the rule on the type. The form runs it as you type, the server runs it again, and errors come back as your own enum.",
-        demo: FORMS,
+        demo: Shows::Source(FORMS),
         notes: [
             ("Per field", "Each error names its field, so it shows beside the right input."),
             ("No string matching", "Match on the enum, and the compiler checks the variants you name."),
@@ -900,11 +923,50 @@ pub const FEATURES: &[Feature] = &[
         guide: "pages",
     },
     Feature {
+        slug: "streams",
+        name: "Streams",
+        title: "Watch it happen, with types",
+        lede: "A route can answer with a stream. The page calls it like any other function and gets your own enum back, one event at a time.",
+        demo: Shows::Running(|| view! { <Asking/> }, || view! { <Sharing/> }),
+        notes: [
+            ("Stop means stop", "Drop the stream, and the request ends with it. Leaving the page does the same."),
+            ("In the docs", "Every event and its fields are in /docs, read from the same enum."),
+            ("Behind the same guard", "A stream takes a permission in its signature like any route. Signing out closes it."),
+        ],
+        setup: &[
+            (
+                "Files stream up, into your storage",
+                "rust",
+                "// Sent on to your bucket as it arrives.
+#[post(\"/api/covers\")]
+pub async fn upload_cover(
+    cover: Upload<Photos>,
+) -> Result<Json<String>, FileError> {
+    let stored = cover.store().await?;
+    Ok(Json(stored.key().to_string()))
+}",
+            ),
+            (
+                "And down, as you make them",
+                "rust",
+                "// Sent row by row, never held whole.
+#[get(\"/api/orders/export\")]
+pub async fn export_orders(
+    State(store): State<Store>,
+) -> Attachment {
+    Attachment::stream(store.csv_rows()).filename(\"orders.csv\")
+}",
+            ),
+        ],
+        also: None,
+        guide: "routes",
+    },
+    Feature {
         slug: "repos",
         name: "Many repos",
         title: "It works across repos, too",
         lede: "doxa dev runs each service from its own checkout and builds the page against it. You see what a backend change breaks before anyone pushes.",
-        demo: REPOS,
+        demo: Shows::Source(REPOS),
         notes: [
             ("One command", "doxa dev builds, starts and watches every service, each in its own pane."),
             ("One address", "The browser stays on one origin, so there’s no CORS to set up."),

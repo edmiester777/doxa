@@ -293,6 +293,38 @@ main > .notes { margin-top: 64px; }
 .strip p { padding: 12px 16px; font-size: 14.5px; }
 .strip p + p { border-top: 1px solid var(--rule); color: var(--mut); font-size: 13.5px; }
 
+/* Streams */
+:is(.asking, .sharing) .tools button:disabled { opacity: .45; }
+.ends { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 92px minmax(0, 1fr); align-items: start; row-gap: 18px; }
+.ends > .gap { align-self: stretch; }
+.ends > .page { grid-column: 3; }
+.ends pre { padding: 9px 0; font-size: 12.4px; line-height: 21px; }
+.ends .bar .good, .ends .bar .good ~ * { color: var(--good); }
+.ends .bar .bad { color: var(--bad); }
+.ends .ln { transition: background .4s, border-color .4s; }
+.ends .ln.lit { transition: none; }
+.ends .frames { height: 172px; padding: 9px 12px; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.frames b { color: var(--slab-bad); }
+.frames .bad { color: var(--slab-bad); }
+.reply { height: 172px; padding: 12px 14px; overflow: auto; }
+.reply p + p { margin-top: 6px; }
+.reply i { display: inline-block; margin-top: 8px; padding: 1px 9px; border: 1px solid var(--page); color: var(--page); font-size: 13px; font-style: normal; }
+.typing::after { content: ""; display: inline-block; width: 8px; height: 1.05em; margin-left: 2px; background: var(--hot); vertical-align: -2px; animation: blink 1s steps(2) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
+.mut, .aside { color: var(--mut); }
+.aside { margin-top: 14px; font-size: 13.5px; }
+.shared { position: relative; display: grid; grid-template-columns: 210px 120px minmax(0, 1fr); align-items: center; min-height: 262px; }
+.shared > .server { padding: 14px 16px; }
+.shared > .server b { font: 900 60px/1 var(--dots); color: var(--server); }
+.shared > .server .mut { font-size: 13px; }
+.watchers { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.watchers .box { height: 125px; padding: 10px 13px; overflow: hidden; font-size: 13.5px; }
+.watchers b { font-size: 14.5px; }
+.watchers p { color: var(--mut); white-space: nowrap; }
+.watchers .lost { --tone: var(--bad); opacity: .75; }
+.whole { margin-top: 22px; }
+.whole pre { padding: 9px 0; font-size: 12.4px; line-height: 21px; }
+
 /* A textarea with see-through text, over the same text in colour */
 .editor { display: grid; overflow: auto; background: var(--slab); color: var(--slab-ink); font: 12.2px/21px var(--mono); scrollbar-width: thin; scrollbar-color: #3a3453 transparent; }
 .editor > * { grid-area: 1 / 1; min-width: 100%; margin: 0; padding: 8px 0; font: inherit; letter-spacing: 0; tab-size: 4; }
@@ -455,6 +487,12 @@ main > .notes { margin-top: 64px; }
   .lab .page { min-height: 346px; }
   .lab .ln { font-size: 10.6px; line-height: 20px; }
   .wired .editor, .wired pre { font-size: 11px; }
+  .ends, .shared { display: flex; flex-direction: column; align-items: stretch; }
+  .ends > .gap, .shared > .gap { height: 90px; margin-block: -18px; }
+  .shared > .gap { margin-block: 0; }
+  .ends pre, .whole pre { font-size: 11px; }
+  .ends .box + .box { margin-top: 18px; }
+  .watchers { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .repos pre, .twin pre { min-height: 0; font-size: 11px; }
   .why, .twin, .repos, .also, .notes, .notes.two, .setup { grid-template-columns: minmax(0, 1fr); }
   .why > div + div { border-top: 1px solid var(--rule); border-left: 0; }

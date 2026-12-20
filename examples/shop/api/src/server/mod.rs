@@ -1,8 +1,10 @@
 //! What only the server compiles: the stores, the guards' assets, the layers and the app.
 
+mod assistant;
 mod orders;
 mod widgets;
 
+pub use assistant::Answers;
 pub use orders::{OrderById, OrderRow, Store};
 pub use widgets::{
     album_paths, field_sizes, Caller, Catalog, Photos, WidgetByName, WidgetRow, KEPT_SUGGESTIONS,

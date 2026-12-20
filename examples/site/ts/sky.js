@@ -390,6 +390,68 @@ function wires(o, c, w, h, t) {
 
 // ---- counting edits
 
+// A stream: each event's line in the API is wired to the line of the page that handles it.
+function stream(o, c) {
+  const { scene } = o;
+  const end = (name) => o.box.querySelector(`[data-end=${name}]`);
+  if (!end("source") || !end("page")) return;
+  const phone = stacked.matches;
+  const S = box(o, end("source"));
+  const R = box(o, end("page"));
+  const colours = COLOURS();
+  const lines = [...o.box.querySelectorAll("[data-from]")];
+  lines.forEach((el, i) => {
+    const name = el.dataset.from;
+    const to = o.box.querySelector(`[data-to=${name}]`);
+    if (!to) return;
+    const x = S.x + S.w / 2 + (i - (lines.length - 1) / 2) * 34;
+    const [a, b] = [box(o, el).mid, box(o, to).mid];
+    const [down, up] = [S.y + S.h, R.y];
+    const P = phone
+      ? [[x, down], [x, down + 20], [x, up - 20], [x, up]]
+      : [[S.x + S.w, a], [S.x + S.w + 40, a], [R.x - 40, b], [R.x, b]];
+    const bad = scene.broken && name === "cite";
+    const sent = scene.flying === name;
+    wire(c, P, bad ? colours.bad : sent ? colours.page : colours.plain, bad || sent, null);
+    if (!sent || still.matches) return;
+    const f = ((clock() - o.started) * 1000) / (name === "token" ? 150 : 420);
+    parcel(c, name, P, Math.min(1, f), rgb(colours.page), colours.paper);
+  });
+}
+
+// One connection, split between the components on it.
+function shared(o, c) {
+  const { scene } = o;
+  const [source, gap] = ["source", "gap"].map((n) => o.box.querySelector(`[data-end=${n}]`));
+  if (!source || !gap) return;
+  const phone = stacked.matches;
+  const [S, G] = [box(o, source), box(o, gap)];
+  const colours = COLOURS();
+  const trunk = scene.down ? colours.bad : colours.server;
+  const fork = phone ? [G.x + G.w / 2, G.mid] : [G.x + G.w * 0.45, S.mid];
+  const from = phone ? [G.x + G.w / 2, S.y + S.h] : [S.x + S.w, S.mid];
+  c.strokeStyle = rgb(trunk);
+  c.lineWidth = 4;
+  c.setLineDash(scene.down ? [5, 8] : []);
+  c.beginPath();
+  c.moveTo(...from);
+  c.lineTo(...fork);
+  c.stroke();
+  c.setLineDash([]);
+  const A = still.matches ? 9 : (clock() - o.started) / 0.9;
+  const ends = [...o.box.querySelectorAll("[data-watcher]")].map((el) => box(o, el));
+  const edge = Math.min(...ends.map((b) => b.x));
+  const top = Math.min(...ends.map((b) => b.y));
+  // Only the near side of the grid is in reach of the gap.
+  for (const b of ends.filter((b) => (phone ? b.y === top : b.x === edge))) {
+    const to = phone ? [b.x + b.w / 2, b.y] : [b.x, b.mid];
+    const P = phone
+      ? [fork, [fork[0], fork[1] + 24], [to[0], to[1] - 24], to]
+      : [fork, [fork[0] + 34, fork[1]], [to[0] - 34, to[1]], to];
+    wire(c, P, colours.page, !scene.down, !scene.down && A < 1.4 ? A : null);
+  }
+}
+
 const FILES = {
   handler: [0.5, 0.12],
   "openapi.yaml": [0.2, 0.28],
@@ -477,7 +539,7 @@ function graph(o, c, w, h, t) {
 
 // ---- when to draw
 
-const PAINTERS = { sky, band, lab, wires, graph };
+const PAINTERS = { sky, band, lab, wires, stream, shared, graph };
 const all = new WeakMap();
 const showing = new Set();
 let running = false;

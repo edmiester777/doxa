@@ -237,6 +237,9 @@ async fn on_home(text: &str, pace: Pace) -> Done {
 
 async fn on_feature(at: usize, text: &str, pace: Pace) -> Done {
     let was = BENCHES.with(|b| b[at].clone());
+    if was.boards.is_empty() {
+        return Done::say(&help_elsewhere(text));
+    }
     let mut next = was.clone();
     let Some(done) = next.run(text) else {
         let lead = match text {
@@ -527,7 +530,11 @@ fn Chips() -> View {
         Here::Feature(at) => {
             let mut all = BENCHES.with(|b| b[at].commands()).into_iter();
             let next = all.next().map(str::to_owned);
-            let rest = all.chain(["reset", "help"]);
+            let last: &[&str] = match next {
+                Some(_) => &["reset", "help"],
+                None => &["open home", "help"],
+            };
+            let rest = all.chain(last.iter().copied());
             (next, rest.map(str::to_owned).collect())
         }
         Here::Elsewhere => {

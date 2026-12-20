@@ -7,23 +7,29 @@ pub struct Sheet {
     pub items: &'static [&'static str],
 }
 
-/// Lists each part's items by how their first line starts. A name no file has fails the build.
+/// The item of a file whose first line starts with `$head`. A name no file has fails the build.
+macro_rules! cut {
+    ($path:expr, $head:literal) => {{
+        const FILE: &str = include_str!(concat!("../", $path));
+        const AT: (usize, usize) = crate::own::find(FILE, $head);
+        // Copied, so the rest of the file stays out of the build.
+        const CODE: [u8; AT.1 - AT.0] = crate::own::copy(FILE, AT.0);
+        match std::str::from_utf8(&CODE) {
+            Ok(code) => code,
+            Err(_) => panic!("cut inside a character"),
+        }
+    }};
+}
+pub(crate) use cut;
+
+/// Lists each part's items by how their first line starts.
 macro_rules! own {
     ($($part:ident { $($path:literal: [$($head:literal),+ $(,)?])+ })+) => {
         const PARTS: &[(&str, &[Sheet])] = &[$((
             stringify!($part),
             &[$(Sheet {
                 path: $path,
-                items: &[$({
-                    const FILE: &str = include_str!(concat!("../", $path));
-                    const AT: (usize, usize) = find(FILE, $head);
-                    // Copied, so the rest of the file stays out of the build.
-                    const CODE: [u8; AT.1 - AT.0] = copy(FILE, AT.0);
-                    match std::str::from_utf8(&CODE) {
-                        Ok(code) => code,
-                        Err(_) => panic!("cut inside a character"),
-                    }
-                }),+],
+                items: &[$(cut!($path, $head)),+],
             }),+],
         )),+];
     };
@@ -66,6 +72,11 @@ own! {
     CompiledTwice {
         "src/sections.rs": ["fn CompiledTwice(", "fn turning(", "const SERVER", "const BROWSER"]
     }
+    Streaming {
+        "src/stream.rs": ["pub fn Asking(", "async fn read(", "fn answer(", "impl Transport for Script "]
+        "../shop/api/src/assistant.rs": ["pub enum Answer ", "pub async fn ask("]
+        "ts/sky.js": ["function stream("]
+    }
     CountTheEdits {
         "src/sections.rs": ["fn CountTheEdits(", "type Change ", "const CHANGES"]
         "ts/sky.js": ["function graph(", "function label(", "function link(", "const FILES"]
@@ -93,7 +104,7 @@ pub fn sheets(name: &str) -> &'static [Sheet] {
 }
 
 /// Where the item whose first line starts with `head` is, with its comments and attributes.
-const fn find(file: &str, head: &str) -> (usize, usize) {
+pub(crate) const fn find(file: &str, head: &str) -> (usize, usize) {
     let (text, head) = (file.as_bytes(), head.as_bytes());
     let (mut at, mut above) = (0, None);
     while at < text.len() {
@@ -153,7 +164,7 @@ const fn starts(text: &[u8], at: usize, with: &[u8]) -> bool {
     true
 }
 
-const fn copy<const N: usize>(file: &str, from: usize) -> [u8; N] {
+pub(crate) const fn copy<const N: usize>(file: &str, from: usize) -> [u8; N] {
     let (text, mut out, mut i) = (file.as_bytes(), [0; N], 0);
     while i < N {
         out[i] = text[from + i];

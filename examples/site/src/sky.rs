@@ -44,6 +44,13 @@ pub enum Scene {
     },
     /// A feature's diagram.
     Wires { page: bool, turn: u32 },
+    /// The two ends of a stream, and the event between them.
+    Stream {
+        flying: Option<String>,
+        broken: bool,
+    },
+    /// One connection and the components on it.
+    Shared { many: usize, down: bool },
     /// What one change touches, in a stack of copies or in doxa.
     Graph {
         stack: bool,
@@ -65,6 +72,8 @@ impl Scene {
             Scene::Band { .. } => "band",
             Scene::Lab { .. } => "lab",
             Scene::Wires { .. } => "wires",
+            Scene::Stream { .. } => "stream",
+            Scene::Shared { .. } => "shared",
             Scene::Graph { .. } => "graph",
         }
     }
