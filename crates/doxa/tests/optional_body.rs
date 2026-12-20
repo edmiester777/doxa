@@ -78,7 +78,11 @@ fn the_document_says_the_body_may_be_left_out() {
         .into_openapi();
     for path in ["/notes", "/plain"] {
         let op = api.paths.paths[path].post.as_ref().unwrap();
-        let body = op.request_body.as_ref().expect(path);
+        let body = op
+            .request_body
+            .as_ref()
+            .and_then(doxa::__private::Slot::inline)
+            .expect(path);
         assert!(matches!(body.required, Some(Required::False)), "{path}");
     }
 }

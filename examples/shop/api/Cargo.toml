@@ -17,7 +17,7 @@ thiserror = { workspace = true }
 doxa = { workspace = true, features = ["full"] }
 axum = { workspace = true, features = ["multipart"] }
 async-trait = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["full"] }
 tower = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]

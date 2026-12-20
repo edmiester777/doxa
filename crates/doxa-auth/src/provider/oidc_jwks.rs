@@ -16,7 +16,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use jsonwebtoken::{decode, decode_header, jwk::JwkSet, Algorithm, DecodingKey, Validation};
+pub use jsonwebtoken::Algorithm;
+use jsonwebtoken::{decode, decode_header, jwk::JwkSet, DecodingKey, Validation};
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::sync::RwLock;
@@ -82,6 +83,9 @@ impl OidcJwksValidator {
     /// startup observably blocks on a misconfigured `jwks_uri` instead of
     /// silently degrading to per-request failures.
     pub async fn new(opts: OidcJwksOptions) -> Result<Self, AuthError> {
+        // jsonwebtoken picks no provider when both are compiled in; the app's own choice wins.
+        #[cfg(all(feature = "aws-lc-rs", feature = "rust-crypto"))]
+        let _ = jsonwebtoken::crypto::aws_lc::DEFAULT_PROVIDER.install_default();
         let validator = Self {
             jwks_uri: opts.jwks_uri,
             issuer: opts.issuer,
@@ -262,6 +266,43 @@ mod tests {
     fn parse_algorithms_rejects_unknown_names() {
         let err = parse_algorithms(&["banana".to_string()]).expect_err("rejected");
         assert!(matches!(err, AuthError::InvalidToken(_)));
+    }
+
+    #[cfg(all(feature = "axum", any(feature = "aws-lc-rs", feature = "rust-crypto")))]
+    #[tokio::test]
+    async fn a_token_signed_by_a_published_key_validates() {
+        use serde_json::json;
+
+        // HS256 over `{"sub":"ada","exp":4102444800}`, with 32 bytes of 7 and then of 8.
+        const SIGNED: &str = "eyJhbGciOiJIUzI1NiIsImtpZCI6ImsxIn0.eyJzdWIiOiJhZGEiLCJleHAiOjQxMDI0NDQ4MDB9.kb8X217TnxqxWtX7_l2qVqb4vV1UlHmIu-IajxTmhVw";
+        const FORGED: &str = "eyJhbGciOiJIUzI1NiIsImtpZCI6ImsxIn0.eyJzdWIiOiJhZGEiLCJleHAiOjQxMDI0NDQ4MDB9.HGUcoUamRwnpiB6OUSFluln4PL22ZhAADBxKvII7UsA";
+
+        let jwks = json!({ "keys": [{
+            "kty": "oct",
+            "alg": "HS256",
+            "kid": "k1",
+            "k": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc",
+        }]});
+        let app = axum::Router::new().route(
+            "/jwks",
+            axum::routing::get(move || async move { axum::Json(jwks) }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await });
+
+        let validator = OidcJwksValidator::new(OidcJwksOptions {
+            jwks_uri: format!("http://{addr}/jwks"),
+            issuer: None,
+            audience: vec![],
+            algorithms: vec![Algorithm::HS256],
+        })
+        .await
+        .expect("keyset fetched");
+
+        let claims = validator.validate(SIGNED).await.expect("valid");
+        assert_eq!(claims.sub.as_deref(), Some("ada"));
+        assert!(validator.validate(FORGED).await.is_err());
     }
 
     #[test]

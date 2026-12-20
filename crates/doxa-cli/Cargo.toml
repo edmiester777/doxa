@@ -20,11 +20,11 @@ doc = false
 doxa-build = { workspace = true, features = ["pipeline"] }
 doxa-fmt = { workspace = true }
 clap = { version = "4.5", features = ["derive"] }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["full"] }
 axum = { workspace = true }
 hyper = "1"
 hyper-util = { version = "0.1", features = ["tokio"] }
-reqwest = { workspace = true, features = ["stream"] }
+reqwest = { workspace = true, features = ["default-tls", "stream"] }
 futures = { workspace = true }
 bytes = { workspace = true }
 notify-debouncer-mini = "0.7"
@@ -34,12 +34,12 @@ thiserror = { workspace = true }
 syn = { workspace = true }
 quote = { workspace = true }
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm", "layout-cache"] }
-ansi-to-tui = "8.0.1"
+ansi-to-tui = ">=8.0.1, <10"
 unicode-width = "0.2"
 
 # jemalloc doesn't build for MSVC.
 [target.'cfg(not(windows))'.dependencies]
-tikv-jemallocator = "0.6"
+tikv-jemallocator = ">=0.6, <0.9"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

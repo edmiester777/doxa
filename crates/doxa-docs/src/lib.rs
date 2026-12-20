@@ -214,6 +214,7 @@ mod route_span;
 mod router_ext;
 mod routes_macro;
 mod schemas;
+mod slot;
 mod spa;
 mod sse;
 mod ui;
@@ -299,6 +300,7 @@ pub mod __private {
     pub use inventory;
 
     pub use crate::dry_run::AnswerDryRun;
+    pub use crate::slot::Slot;
 
     pub use crate::app::{
         crate_key, describe, mount, reach, stacked, Builtin, Key, Layers, Mount, Resolve, Service,

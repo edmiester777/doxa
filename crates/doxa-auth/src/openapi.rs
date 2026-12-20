@@ -49,6 +49,7 @@ mod tests {
             .parameters
             .iter()
             .flatten()
+            .filter_map(doxa_docs::__private::Slot::inline)
             .map(|p| p.name.as_str())
             .collect();
         assert!(

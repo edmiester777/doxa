@@ -13,6 +13,7 @@
 //! [`HeaderParam::typed`] and on the handler side via
 //! [`crate::Header`] / the `headers(...)` macro argument.
 
+use crate::slot::Slot;
 use utoipa::openapi::path::{Operation, Parameter, ParameterBuilder, ParameterIn};
 use utoipa::openapi::{Object, RefOr, Required, Schema, Type};
 
@@ -161,11 +162,11 @@ pub(crate) fn apply_headers_to_operation(op: &mut Operation, headers: &[HeaderPa
     }
     let existing = op.parameters.get_or_insert_with(Vec::new);
     for h in headers {
-        let dup = existing.iter().any(|p| {
+        let dup = existing.iter().filter_map(Slot::inline).any(|p| {
             matches!(p.parameter_in, ParameterIn::Header) && p.name.eq_ignore_ascii_case(&h.name)
         });
         if !dup {
-            existing.push(h.to_parameter());
+            existing.push(Slot::hold(h.to_parameter()));
         }
     }
 }
@@ -231,11 +232,15 @@ mod tests {
         assert!(matches!(param.parameter_in, ParameterIn::Header));
     }
 
+    fn inline(params: Vec<impl Slot<Item = Parameter>>) -> Vec<Parameter> {
+        params.into_iter().filter_map(Slot::into_inline).collect()
+    }
+
     #[test]
     fn apply_headers_appends_in_header_parameter() {
         let mut op = OperationBuilder::new().build();
         apply_headers_to_operation(&mut op, &[HeaderParam::typed::<XApiKey>()]);
-        let params = op.parameters.expect("parameters set");
+        let params = inline(op.parameters.expect("parameters set"));
         assert_eq!(params.len(), 1);
         assert_eq!(params[0].name, "X-Api-Key");
         assert!(matches!(params[0].parameter_in, ParameterIn::Header));
@@ -251,11 +256,11 @@ mod tests {
             .required(Required::False)
             .build();
         let mut op = OperationBuilder::new().build();
-        op.parameters = Some(vec![manual]);
+        op.parameters = Some(vec![Slot::hold(manual)]);
 
         apply_headers_to_operation(&mut op, &[HeaderParam::typed::<XApiKey>()]);
 
-        let params = op.parameters.expect("parameters set");
+        let params = inline(op.parameters.expect("parameters set"));
         assert_eq!(params.len(), 1, "manual header should suppress injection");
         assert_eq!(params[0].name, "x-api-key");
         assert!(matches!(params[0].required, Required::False));
@@ -274,11 +279,11 @@ mod tests {
             .required(Required::False)
             .build();
         let mut op = OperationBuilder::new().build();
-        op.parameters = Some(vec![path_param, query_param]);
+        op.parameters = Some(vec![Slot::hold(path_param), Slot::hold(query_param)]);
 
         apply_headers_to_operation(&mut op, &[HeaderParam::typed::<XApiKey>()]);
 
-        let params = op.parameters.expect("parameters set");
+        let params = inline(op.parameters.expect("parameters set"));
         assert_eq!(params.len(), 3);
         assert!(params.iter().any(|p| p.name == "id"));
         assert!(params.iter().any(|p| p.name == "page"));

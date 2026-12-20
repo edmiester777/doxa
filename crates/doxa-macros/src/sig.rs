@@ -156,10 +156,7 @@ pub fn infer(item_fn: &ItemFn) -> InferredAttrs {
 /// the compiler will accept.
 fn strip_impl_trait(ty: Type) -> Type {
     match ty {
-        Type::ImplTrait(_) => Type::Tuple(syn::TypeTuple {
-            paren_token: syn::token::Paren::default(),
-            elems: syn::punctuated::Punctuated::new(),
-        }),
+        Type::ImplTrait(_) => syn::parse_quote!(()),
         Type::Path(mut tp) => {
             for seg in tp.path.segments.iter_mut() {
                 if let PathArguments::AngleBracketed(args) = &mut seg.arguments {
@@ -551,7 +548,9 @@ impl InferredAttrs {
         let arg_types_for_ops = self.arg_types.clone();
         let optional_body = self.optional_body.then(|| {
             quote! {
-                if let ::core::option::Option::Some(__body) = __op.request_body.as_mut() {
+                if let ::core::option::Option::Some(__body) =
+                    __op.request_body.as_mut().and_then(::doxa::__private::Slot::inline_mut)
+                {
                     __body.required = ::core::option::Option::Some(
                         ::doxa::__private::utoipa::openapi::Required::False,
                     );

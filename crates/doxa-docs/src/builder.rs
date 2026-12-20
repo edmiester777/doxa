@@ -13,6 +13,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
+use crate::slot::Slot;
 use bytes::Bytes;
 use utoipa::openapi::security::{Flow, HttpAuthScheme, HttpBuilder, OAuth2, SecurityScheme};
 use utoipa::openapi::{
@@ -534,7 +535,7 @@ impl ApiDocBuilder {
                 .components
                 .get_or_insert_with(utoipa::openapi::Components::new);
             for (name, scheme) in self.security_schemes {
-                components.security_schemes.insert(name, scheme);
+                components.security_schemes.insert(name, Slot::hold(scheme));
             }
         }
 
@@ -698,7 +699,7 @@ impl ApiDocBuilder {
                     };
 
                     // Collect refs from request body.
-                    if let Some(ref body) = op.request_body {
+                    if let Some(body) = op.request_body.as_ref().and_then(Slot::inline) {
                         collect_content_refs(body.content.values(), op_tags, &mut schema_tag_map);
                     }
 
@@ -886,15 +887,13 @@ fn collect_content_refs<V>(
     op_tags: &[String],
     out: &mut HashMap<String, BTreeSet<String>>,
 ) where
-    V: std::borrow::Borrow<utoipa::openapi::content::Content>,
+    V: std::ops::Deref<Target: Slot<Item = utoipa::openapi::Content>>,
 {
     use utoipa::openapi::RefOr;
 
     for c in content {
-        let c = c.borrow();
-        let schema = match &c.schema {
-            Some(s) => s,
-            None => continue,
+        let Some(schema) = c.inline().and_then(|c| c.schema.as_ref()) else {
+            continue;
         };
         if let RefOr::Ref(r) = schema {
             if let Some(name) = r.ref_location.strip_prefix("#/components/schemas/") {

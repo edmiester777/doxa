@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use crate::slot::Slot;
 use axum::http::{HeaderName, HeaderValue, Method};
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use utoipa::openapi::path::ParameterIn;
@@ -51,7 +52,7 @@ impl Cors {
                 .flat_map(|op| op.parameters.iter().flatten());
             shared.chain(own)
         });
-        for param in params {
+        for param in params.filter_map(Slot::inline) {
             if !matches!(param.parameter_in, ParameterIn::Header) {
                 continue;
             }

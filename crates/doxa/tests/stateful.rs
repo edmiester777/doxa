@@ -238,9 +238,10 @@ fn the_uuid_segment_keeps_its_format() {
 
     let params = op.parameters.expect("the key is declared");
     assert_eq!(params.len(), 1);
-    assert_eq!(params[0].name, "id");
+    let param = doxa::__private::Slot::inline(&params[0]).expect("inline");
+    assert_eq!(param.name, "id");
 
-    let schema = serde_json::to_value(params[0].schema.as_ref().expect("typed")).unwrap();
+    let schema = serde_json::to_value(param.schema.as_ref().expect("typed")).unwrap();
     assert_eq!(schema["type"], json!("string"));
     assert_eq!(schema["format"], json!("uuid"));
 }

@@ -16,4 +16,4 @@ syn = { version = "3", features = ["full", "extra-traits", "visit", "printing", 
 quote = { workspace = true }
 rstml = { version = "0.13", default-features = false }
 prettyplease = "0.3"
-similar = "2"
+similar = ">=2, <4"

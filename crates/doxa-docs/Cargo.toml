@@ -50,6 +50,9 @@ cors = ["dep:tower-http"]
 
 # `proxy`: forward a path prefix to another server, streaming both ways.
 proxy = ["dep:reqwest"]
+# TLS for `proxy` to an `https` server: reqwest's default backend, or the platform's.
+tls = ["reqwest?/default-tls"]
+native-tls = ["reqwest?/native-tls"]
 
 
 [dependencies]
@@ -62,7 +65,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 percent-encoding = "2"
 tower = { workspace = true }
-tokio = { version = "1", features = ["fs"] }
+tokio = { workspace = true, features = ["fs"] }
 paste = { workspace = true }
 utoipa = { workspace = true }
 utoipa-axum = { workspace = true }
@@ -76,7 +79,7 @@ reqwest = { workspace = true, features = ["stream"], optional = true }
 # Path-only (no version) so cargo publish strips it — avoids the
 # circular resolution that blocks initial crates.io bootstrap.
 doxa = { path = "../doxa" }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["full"] }
 http-body-util = { workspace = true }
 futures = { workspace = true }
 serde = { workspace = true, features = ["derive"] }

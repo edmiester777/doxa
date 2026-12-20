@@ -43,6 +43,7 @@
 //! URL-template segment names, not the handler's binding names, are
 //! authoritative in OpenAPI.
 
+use crate::slot::Slot;
 use utoipa::openapi::path::{Operation, ParameterBuilder, ParameterIn};
 use utoipa::openapi::schema::{KnownFormat, SchemaFormat};
 use utoipa::openapi::{ObjectBuilder, RefOr, Required, Schema, Type};
@@ -147,7 +148,9 @@ impl<T: IntoParams> DocQueryParams for axum::extract::Query<T> {
         if params.is_empty() {
             return;
         }
-        op.parameters.get_or_insert_with(Vec::new).extend(params);
+        op.parameters
+            .get_or_insert_with(Vec::new)
+            .extend(params.into_iter().map(Slot::hold));
     }
 }
 
@@ -158,7 +161,9 @@ impl<T: IntoParams> DocPathParams for axum::extract::Path<T> {
         if params.is_empty() {
             return;
         }
-        op.parameters.get_or_insert_with(Vec::new).extend(params);
+        op.parameters
+            .get_or_insert_with(Vec::new)
+            .extend(params.into_iter().map(Slot::hold));
     }
 }
 
@@ -171,7 +176,9 @@ fn push_scalar_path<T: PathScalar>(op: &mut Operation, name: &str) {
         .required(Required::True)
         .schema(Some(T::path_scalar_schema()))
         .build();
-    op.parameters.get_or_insert_with(Vec::new).push(param);
+    op.parameters
+        .get_or_insert_with(Vec::new)
+        .push(Slot::hold(param));
 }
 
 /// Build an inline schema of a given OpenAPI [`Type`], optionally
@@ -306,7 +313,9 @@ impl<H: DocumentedHeader> DocHeaderParams for crate::extractor::Header<H> {
         if let Some(ex) = H::example() {
             b = b.example(Some(serde_json::Value::String(ex.to_string())));
         }
-        op.parameters.get_or_insert_with(Vec::new).push(b.build());
+        op.parameters
+            .get_or_insert_with(Vec::new)
+            .push(Slot::hold(b.build()));
     }
 }
 
@@ -319,6 +328,6 @@ impl<T: utoipa::ToSchema + PartialSchema + 'static> DocRequestBody for axum::Jso
             .content("application/json", content)
             .required(Some(Required::True))
             .build();
-        op.request_body = Some(body);
+        op.request_body = Some(Slot::hold(body));
     }
 }

@@ -95,4 +95,6 @@ jobs:
     - name: Install 1.94
       run: rustup toolchain install 1.94 --profile minimal
     - name: Check on the minimum supported Rust
+      env:
+        CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: fallback
       run: cargo +1.94 check --workspace --all-features

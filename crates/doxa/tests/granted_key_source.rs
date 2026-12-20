@@ -195,7 +195,10 @@ fn params(api: &utoipa::openapi::OpenApi, path: &str) -> Vec<utoipa::openapi::pa
         .clone()
         .unwrap_or_else(|| panic!("{path} has a GET"))
         .parameters
-        .unwrap_or_default()
+        .into_iter()
+        .flatten()
+        .filter_map(doxa::__private::Slot::into_inline)
+        .collect()
 }
 
 // ---- the key's field names answer -------------------------------------------

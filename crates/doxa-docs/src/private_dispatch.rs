@@ -31,6 +31,7 @@
 
 use std::marker::PhantomData;
 
+use crate::slot::Slot;
 use utoipa::openapi::path::{OperationBuilder, Parameter};
 use utoipa::openapi::schema::Schema;
 use utoipa::openapi::RefOr;
@@ -74,7 +75,11 @@ impl<T: DocQueryParams + ?Sized> QueryParamsImplementedAdhoc for QueryParamContr
     fn __collect(self) -> Vec<Parameter> {
         let mut op = OperationBuilder::new().build();
         T::describe(&mut op);
-        op.parameters.unwrap_or_default()
+        op.parameters
+            .into_iter()
+            .flatten()
+            .filter_map(Slot::into_inline)
+            .collect()
     }
 }
 
@@ -125,7 +130,11 @@ impl<T: DocPathParams + ?Sized> PathParamsImplementedAdhoc for PathParamContribu
     fn __collect(self, path_param_names: &[&'static str]) -> Vec<Parameter> {
         let mut op = OperationBuilder::new().build();
         T::describe(&mut op, path_param_names);
-        op.parameters.unwrap_or_default()
+        op.parameters
+            .into_iter()
+            .flatten()
+            .filter_map(Slot::into_inline)
+            .collect()
     }
 }
 
@@ -174,7 +183,11 @@ impl<T: DocPathScalar + ?Sized> PathScalarImplementedAdhoc for PathScalarContrib
     fn __collect(self, path_param_names: &[&'static str]) -> Vec<Parameter> {
         let mut op = OperationBuilder::new().build();
         T::describe_scalar(&mut op, path_param_names);
-        op.parameters.unwrap_or_default()
+        op.parameters
+            .into_iter()
+            .flatten()
+            .filter_map(Slot::into_inline)
+            .collect()
     }
 }
 
@@ -220,7 +233,11 @@ impl<T: DocHeaderParams + ?Sized> HeaderParamsImplementedAdhoc for HeaderParamCo
     fn __collect(self) -> Vec<Parameter> {
         let mut op = OperationBuilder::new().build();
         T::describe(&mut op);
-        op.parameters.unwrap_or_default()
+        op.parameters
+            .into_iter()
+            .flatten()
+            .filter_map(Slot::into_inline)
+            .collect()
     }
 }
 

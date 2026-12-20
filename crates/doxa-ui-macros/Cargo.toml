@@ -18,7 +18,7 @@ proc-macro2 = { workspace = true }
 quote = { workspace = true }
 syn = { version = "3", features = ["full", "extra-traits", "visit"] }
 rstml = "0.13"
-roxmltree = "0.20"
+roxmltree = ">=0.20, <0.22"
 serde_json = { workspace = true }
-toml = "0.9"
+toml = { workspace = true }
 doxa-build = { workspace = true, features = ["tool"] }

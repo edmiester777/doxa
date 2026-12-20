@@ -10,7 +10,7 @@ keywords = ["auth", "oidc", "jwt", "axum", "cedar"]
 categories = ["authentication", "web-programming::http-server"]
 
 [features]
-default = ["axum", "audit", "uuid"]
+default = ["axum", "audit", "uuid", "aws-lc-rs", "tls"]
 # Optional axum integration: enables the auth middleware, the `Auth`
 # extractor, and the `IntoResponse` impl on `AuthError`. Disable this
 # feature to use the framework-neutral pieces of the crate (Claims,
@@ -31,8 +31,15 @@ uuid = ["dep:uuid"]
 # client is told it holds, an action is what Cedar is asked about. It
 # turns the capability catalog on too, for `GET /doxa/capabilities`.
 catalog = ["dep:inventory", "doxa-policy/catalog"]
+# What verifies a JWT's signature; one is needed, and with both on aws-lc-rs is used.
+aws-lc-rs = ["jsonwebtoken/aws_lc_rs"]
+rust-crypto = ["jsonwebtoken/rust_crypto"]
+# TLS to the identity provider: reqwest's default backend, or the platform's.
+tls = ["reqwest/default-tls"]
+native-tls = ["reqwest/native-tls"]
 
 [dependencies]
+serde_urlencoded = "0.7"
 doxa-policy = { workspace = true }
 doxa-audit = { workspace = true, optional = true, default-features = false }
 doxa-protected = { workspace = true }
@@ -51,11 +58,11 @@ tracing = { workspace = true }
 thiserror = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["rt", "sync"] }
 tower = { workspace = true, optional = true }
 utoipa = { workspace = true, optional = true }
 uuid = { workspace = true, optional = true }
 
 [dev-dependencies]
 http-body-util = { workspace = true }
-tokio = { workspace = true, features = ["macros", "rt"] }
+tokio = { workspace = true, features = ["full"] }
