@@ -54,12 +54,85 @@ pub enum BuildError {
     /// In practice this only fails if a custom schema produced
     /// non-finite floats or otherwise invalid JSON values.
     Serialize(serde_json::Error),
+    /// An operation requires a security scheme that no
+    /// [`ApiDocBuilder::bearer_security`] or [`ApiDocBuilder::security_scheme`] call registered.
+    DanglingSecurityScheme {
+        /// The name the operations referenced.
+        scheme: String,
+        /// The names that were registered, so the message can suggest one.
+        registered: Vec<String>,
+    },
+    /// An operation declares an `in: header` parameter OpenAPI reserves, which OAS 3.x
+    /// readers ignore and generators turn into an argument.
+    ReservedHeaderParameter {
+        /// The reserved name, in the spelling OpenAPI uses for it.
+        header: String,
+        /// The operations declaring it, as `METHOD /path`.
+        operations: Vec<String>,
+    },
 }
 
 impl fmt::Display for BuildError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Serialize(e) => write!(f, "failed to serialize OpenAPI document: {e}"),
+            Self::DanglingSecurityScheme { scheme, registered } => {
+                write!(
+                    f,
+                    "operations require the security scheme `{scheme}`, which was never \
+                     registered on the builder"
+                )?;
+                if registered.is_empty() {
+                    write!(
+                        f,
+                        " — no scheme was registered at all; call \
+                         `.bearer_security(\"{scheme}\")`"
+                    )
+                } else {
+                    write!(
+                        f,
+                        " — registered: {}. Either register `{scheme}`, or name the \
+                         registered one on the route with `#[grant(scheme = \"…\")]`",
+                        registered.join(", "),
+                    )
+                }
+            }
+            Self::ReservedHeaderParameter { header, operations } => {
+                let shown = operations
+                    .iter()
+                    .take(3)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let rest = operations.len().saturating_sub(3);
+                write!(
+                    f,
+                    "`{header}` is declared as an `in: header` parameter on {shown}"
+                )?;
+                if rest > 0 {
+                    write!(f, " and {rest} more")?;
+                }
+                write!(
+                    f,
+                    " — OpenAPI reserves that name, and requires the parameter definition to be \
+                     ignored"
+                )?;
+                if header == "Authorization" {
+                    write!(
+                        f,
+                        ". A credential is a security scheme: register it with \
+                         `.bearer_security(\"…\")` / `.security_scheme(…)` and require it per \
+                         operation, which also carries the scheme's type and the operation's \
+                         scopes"
+                    )
+                } else {
+                    write!(
+                        f,
+                        ". `{header}` is described by the request and response `content` maps, \
+                         which utoipa derives from the handler's body and response types"
+                    )
+                }
+            }
         }
     }
 }
@@ -68,6 +141,7 @@ impl std::error::Error for BuildError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Serialize(e) => Some(e),
+            Self::DanglingSecurityScheme { .. } | Self::ReservedHeaderParameter { .. } => None,
         }
     }
 }
@@ -463,6 +537,31 @@ impl ApiDocBuilder {
                 components.security_schemes.insert(name, scheme);
             }
         }
+
+        // A guard's scheme name defaults to `"bearer"`, registered elsewhere; refuse a mismatch.
+        {
+            let registered: Vec<String> = doc
+                .components
+                .as_ref()
+                .map(|components| components.security_schemes.keys().cloned().collect())
+                .unwrap_or_default();
+
+            for scheme in crate::contribution::referenced_schemes(&doc) {
+                if !registered.contains(&scheme) {
+                    return Err(BuildError::DanglingSecurityScheme { scheme, registered });
+                }
+            }
+        }
+
+        // Checked on the document, the one place that sees handler-declared headers too.
+        if let Some((header, operations)) = crate::contribution::reserved_header_parameters(&doc)
+            .into_iter()
+            .next()
+        {
+            return Err(BuildError::ReservedHeaderParameter { header, operations });
+        }
+
+        crate::contribution::declare_stamped_scopes(&mut doc);
 
         // --- Tag discovery and grouping ---
         //
@@ -1089,6 +1188,191 @@ mod tests {
             paths = paths.path(*path, PathItem::new(HttpMethod::Get, op));
         }
         OpenApiBuilder::new().paths(paths.build()).build()
+    }
+
+    /// An operation requiring a scheme, for the dangling-reference check.
+    fn openapi_requiring_scheme(scheme: &str) -> OpenApi {
+        use utoipa::openapi::path::{HttpMethod, OperationBuilder, PathItem};
+        use utoipa::openapi::security::SecurityRequirement;
+        use utoipa::openapi::PathsBuilder;
+
+        let op = OperationBuilder::new()
+            .security(SecurityRequirement::new(scheme, Vec::<String>::new()))
+            .build();
+        let paths = PathsBuilder::new().path("/a", PathItem::new(HttpMethod::Get, op));
+        OpenApiBuilder::new().paths(paths.build()).build()
+    }
+
+    #[test]
+    fn a_scheme_no_one_registered_is_refused() {
+        let error = ApiDocBuilder::new()
+            .title("t")
+            .version("0.1")
+            .security_scheme(
+                "oauth2",
+                SecurityScheme::Http(
+                    utoipa::openapi::security::HttpBuilder::new()
+                        .scheme(utoipa::openapi::security::HttpAuthScheme::Bearer)
+                        .build(),
+                ),
+            )
+            .merge(openapi_requiring_scheme("bearer"))
+            .try_build()
+            .expect_err("`bearer` was never registered");
+
+        let message = error.to_string();
+        assert!(message.contains("`bearer`"), "{message}");
+        assert!(
+            message.contains("oauth2"),
+            "names what is registered: {message}"
+        );
+    }
+
+    /// With nothing registered at all the message says so rather than
+    /// listing an empty set.
+    #[test]
+    fn no_registered_scheme_at_all_says_which_call_to_make() {
+        let error = ApiDocBuilder::new()
+            .title("t")
+            .version("0.1")
+            .merge(openapi_requiring_scheme("bearer"))
+            .try_build()
+            .expect_err("nothing registered");
+
+        let message = error.to_string();
+        assert!(
+            message.contains("no scheme was registered at all"),
+            "{message}"
+        );
+        assert!(
+            message.contains(r#".bearer_security("bearer")"#),
+            "{message}"
+        );
+    }
+
+    /// The counterpart, so the check cannot pass by refusing everything.
+    #[test]
+    fn a_registered_scheme_builds() {
+        let doc = ApiDocBuilder::new()
+            .title("t")
+            .version("0.1")
+            .bearer_security("bearer")
+            .merge(openapi_requiring_scheme("bearer"))
+            .try_build()
+            .expect("`bearer` is registered");
+
+        let parsed: serde_json::Value = serde_json::from_slice(&doc.spec_json).unwrap();
+        assert_eq!(
+            parsed["components"]["securitySchemes"]["bearer"]["type"],
+            "http"
+        );
+    }
+
+    /// A `POST /a` declaring `name` as an `in: header` parameter.
+    fn openapi_with_header_param(name: &str) -> OpenApi {
+        use utoipa::openapi::path::{
+            HttpMethod, OperationBuilder, ParameterBuilder, ParameterIn, PathItem,
+        };
+        use utoipa::openapi::PathsBuilder;
+
+        let op = OperationBuilder::new()
+            .parameter(
+                ParameterBuilder::new()
+                    .name(name)
+                    .parameter_in(ParameterIn::Header)
+                    .build(),
+            )
+            .build();
+        let paths = PathsBuilder::new().path("/a", PathItem::new(HttpMethod::Post, op));
+        OpenApiBuilder::new().paths(paths.build()).build()
+    }
+
+    #[test]
+    fn an_authorization_header_parameter_is_refused() {
+        let error = ApiDocBuilder::new()
+            .title("t")
+            .version("0.1")
+            .merge(openapi_with_header_param("Authorization"))
+            .try_build()
+            .expect_err("`Authorization` is reserved");
+
+        assert!(
+            matches!(
+                error,
+                BuildError::ReservedHeaderParameter { ref header, .. } if header == "Authorization"
+            ),
+            "wrong variant: {error:?}",
+        );
+        let message = error.to_string();
+        assert!(
+            message.contains("POST /a"),
+            "names the operation: {message}"
+        );
+        assert!(
+            message.contains("bearer_security"),
+            "says where the credential goes: {message}"
+        );
+    }
+
+    /// HTTP header names are case-insensitive, so a document spelling it
+    /// `authorization` means the reserved one and cannot slip through.
+    #[test]
+    fn a_lowercased_authorization_parameter_is_refused() {
+        let error = ApiDocBuilder::new()
+            .title("t")
+            .version("0.1")
+            .merge(openapi_with_header_param("authorization"))
+            .try_build()
+            .expect_err("`authorization` is the same reserved name");
+
+        assert!(
+            matches!(
+                error,
+                BuildError::ReservedHeaderParameter { ref header, .. } if header == "Authorization"
+            ),
+            "reported under OpenAPI's spelling: {error:?}",
+        );
+    }
+
+    #[test]
+    fn a_content_negotiation_header_parameter_is_refused_and_points_at_content() {
+        for name in ["Accept", "Content-Type"] {
+            let error = ApiDocBuilder::new()
+                .title("t")
+                .version("0.1")
+                .merge(openapi_with_header_param(name))
+                .try_build()
+                .err()
+                .unwrap_or_else(|| panic!("`{name}` is reserved"));
+
+            let message = error.to_string();
+            assert!(message.contains(name), "names the header: {message}");
+            assert!(
+                message.contains("`content` maps"),
+                "sends the reader to the content maps: {message}"
+            );
+            assert!(
+                !message.contains("bearer_security"),
+                "`{name}` is not a credential: {message}"
+            );
+        }
+    }
+
+    /// The counterpart, so the check cannot pass by refusing every header.
+    #[test]
+    fn an_ordinary_header_parameter_builds() {
+        let doc = ApiDocBuilder::new()
+            .title("t")
+            .version("0.1")
+            .merge(openapi_with_header_param("Idempotency-Key"))
+            .try_build()
+            .expect("`Idempotency-Key` is doxa's to describe");
+
+        let parsed: serde_json::Value = serde_json::from_slice(&doc.spec_json).unwrap();
+        assert_eq!(
+            parsed["paths"]["/a"]["post"]["parameters"][0]["name"],
+            "Idempotency-Key"
+        );
     }
 
     #[test]

@@ -3,7 +3,7 @@
 //! # Derive macros
 //!
 //! - [`macro@ApiError`] — wires an error enum into both
-//!   [`axum::response::IntoResponse`] and [`utoipa::IntoResponses`] from a
+//!   `axum::response::IntoResponse` and `utoipa::IntoResponses` from a
 //!   single per-variant `#[api(...)]` declaration. Multiple variants sharing
 //!   a status code are grouped into one OpenAPI response with distinct
 //!   examples. An optional `outcome` attribute integrates with the audit
@@ -16,7 +16,7 @@
 //! # HTTP method attribute macros
 //!
 //! [`macro@get`], [`macro@post`], [`macro@put`], [`macro@patch`],
-//! [`macro@delete`] delegate to [`utoipa::path`] with automatic inference
+//! [`macro@delete`] delegate to `utoipa::path` with automatic inference
 //! from the handler signature. Use [`macro@operation`] for custom or
 //! multi-method routes.
 //!
@@ -70,6 +70,7 @@
 //! use futures_core::Stream;
 //! use serde::{Deserialize, Serialize};
 //! use std::convert::Infallible;
+//! # #[derive(Clone, doxa::State)] struct NoState;
 //!
 //! // -- ApiError: multi-variant-per-status grouping --------------------------
 //! #[derive(Debug, thiserror::Error, Serialize, ToSchema, ApiError)]
@@ -185,14 +186,68 @@
 //! See the `doxa` crate-level docs for the broader design.
 
 use proc_macro::TokenStream;
+use proc_macro2::TokenStream as TS2;
 
+/// The expansion this crate's role needs: one of the two, or both behind `target_arch`.
+fn by_role(
+    server: impl FnOnce() -> syn::Result<TS2>,
+    client: impl FnOnce() -> syn::Result<TS2>,
+) -> TokenStream {
+    use doxa_macro_support::Role;
+    let out = match Role::current() {
+        Role::Server => server(),
+        Role::Client => client(),
+        Role::Api => server().and_then(|s| client().map(|c| doxa_macro_support::split(s, c))),
+    };
+    out.unwrap_or_else(syn::Error::into_compile_error).into()
+}
+
+/// Puts `utoipa` in scope for utoipa's own derives, which name it bare. A glob, so a module can
+/// hold many.
+fn utoipa_in_scope() -> TS2 {
+    quote::quote! {
+        #[allow(unused_imports)]
+        use ::doxa::__private::scope::*;
+    }
+}
+
+/// Fail if this option is already in `seen`, which collects across an item's attributes.
+fn given_once(
+    seen: &mut std::collections::HashSet<String>,
+    meta: &syn::meta::ParseNestedMeta,
+) -> syn::Result<()> {
+    let key = quote::ToTokens::to_token_stream(&meta.path).to_string();
+    if seen.insert(key.clone()) {
+        Ok(())
+    } else {
+        Err(meta.error(format!("`{key}` is given twice")))
+    }
+}
+
+mod actions;
 mod api_error;
+mod app;
+mod asset;
+mod boot;
 mod capability;
+mod client_stub;
+mod dto;
+mod entity;
+mod faults;
+mod files;
+mod grant;
 mod method;
+mod mirror;
+mod patch;
+mod policy_resource;
+mod role;
 mod sig;
 mod sse_event;
+mod ty;
+mod uploads;
+mod validator;
 
-/// Derive [`axum::response::IntoResponse`] and [`utoipa::IntoResponses`]
+/// Derive `axum::response::IntoResponse` and `utoipa::IntoResponses`
 /// for an error enum from a single per-variant declaration.
 ///
 /// Each variant is annotated with `#[api_error(status = N, code =
@@ -239,11 +294,62 @@ mod sse_event;
 /// `code` and the variant's `Display` output as the `message`. The
 /// `IntoResponses` impl groups `Validation` and `Query` under one
 /// `400` response with two examples.
+///
+/// `#[api(transparent)]` takes a variant's status, code and audit outcome from a nested error:
+///
+/// ```no_run
+/// # use doxa::{ApiError, ToSchema};
+/// # use serde::Serialize;
+/// # #[derive(Debug, thiserror::Error, Serialize, ToSchema, ApiError)]
+/// # pub enum ApiFault {
+/// #     #[error("rate limited")]
+/// #     #[api(status = 429, code = "rate_limited")]
+/// #     RateLimited,
+/// # }
+/// #[derive(Debug, thiserror::Error, Serialize, ToSchema, ApiError)]
+/// pub enum SyncError {
+///     #[error("no such pipeline: {0}")]
+///     #[api(status = 404, code = "pipeline_not_found")]
+///     PipelineNotFound(String),
+///
+///     #[error(transparent)]
+///     #[api(transparent)]
+///     #[serde(untagged)]
+///     Fault(ApiFault),
+/// }
+/// ```
+///
+/// Its responses merge into the outer enum's. `#[serde(untagged)]` (last variant) keeps the body
+/// flat: `{"error": {"RateLimited": …}}`, not `{"error": {"Fault": {…}}}`.
+///
+/// `#[api(internal)]` marks the one variant `doxa::Internal` converts into:
+///
+/// ```
+/// # use doxa::{ApiError, ToSchema};
+/// #[derive(Debug, thiserror::Error, serde::Serialize, ToSchema, ApiError)]
+/// pub enum E {
+///     #[error("{0}")]
+///     #[api(status = 500, internal)]
+///     Internal(String),
+/// }
+/// let _: E = doxa::Internal("db down".into()).into();
+/// ```
+///
+/// ```compile_fail
+/// # use doxa::{ApiError, ToSchema};
+/// #[derive(Debug, thiserror::Error, serde::Serialize, ToSchema, ApiError)]
+/// pub enum E {
+///     #[error("{0}")]
+///     #[api(status = 500, internal)]
+///     Internal(String),
+///     #[error("again")]
+///     #[api(status = 503, internal)]
+///     Again,
+/// }
+/// ```
 #[proc_macro_derive(ApiError, attributes(api, api_error, api_default))]
 pub fn derive_api_error(input: TokenStream) -> TokenStream {
-    api_error::expand(input.into())
-        .unwrap_or_else(syn::Error::into_compile_error)
-        .into()
+    by_role(|| api_error::expand(input.into()), || Ok(TS2::new()))
 }
 
 /// Derive [`SseEventMeta`](../doxa/trait.SseEventMeta.html) for an
@@ -279,9 +385,7 @@ pub fn derive_api_error(input: TokenStream) -> TokenStream {
 /// `utoipa::PartialSchema`; wrap `chrono`/`uuid` fields in a payload type).
 #[proc_macro_derive(SseEvent, attributes(sse))]
 pub fn derive_sse_event(input: TokenStream) -> TokenStream {
-    sse_event::expand(input.into())
-        .unwrap_or_else(syn::Error::into_compile_error)
-        .into()
+    by_role(|| sse_event::expand(input.into()), || Ok(TS2::new()))
 }
 
 /// Shortcut for `#[utoipa::path(get, path = "...")]`.
@@ -301,6 +405,7 @@ pub fn derive_sse_event(input: TokenStream) -> TokenStream {
 ///
 /// ```no_run
 /// use doxa::get;
+/// # #[derive(Clone, doxa::State)] struct NoState;
 ///
 /// // Single tag (forwarded to utoipa as-is):
 /// #[get("/api/v1/models", tag = "Models")]
@@ -317,7 +422,7 @@ pub fn get(args: TokenStream, item: TokenStream) -> TokenStream {
         .into()
 }
 
-/// `#[post("/path", ...)]` shortcut for [`utoipa::path`]. See
+/// `#[post("/path", ...)]` shortcut for `utoipa::path`. See
 /// [`macro@get`] for the inference rules.
 #[proc_macro_attribute]
 pub fn post(args: TokenStream, item: TokenStream) -> TokenStream {
@@ -326,7 +431,7 @@ pub fn post(args: TokenStream, item: TokenStream) -> TokenStream {
         .into()
 }
 
-/// `#[put("/path", ...)]` shortcut for [`utoipa::path`]. See
+/// `#[put("/path", ...)]` shortcut for `utoipa::path`. See
 /// [`macro@get`] for the inference rules.
 #[proc_macro_attribute]
 pub fn put(args: TokenStream, item: TokenStream) -> TokenStream {
@@ -335,7 +440,7 @@ pub fn put(args: TokenStream, item: TokenStream) -> TokenStream {
         .into()
 }
 
-/// `#[patch("/path", ...)]` shortcut for [`utoipa::path`]. See
+/// `#[patch("/path", ...)]` shortcut for `utoipa::path`. See
 /// [`macro@get`] for the inference rules.
 #[proc_macro_attribute]
 pub fn patch(args: TokenStream, item: TokenStream) -> TokenStream {
@@ -344,11 +449,127 @@ pub fn patch(args: TokenStream, item: TokenStream) -> TokenStream {
         .into()
 }
 
-/// `#[delete("/path", ...)]` shortcut for [`utoipa::path`]. See
+/// `#[delete("/path", ...)]` shortcut for `utoipa::path`. See
 /// [`macro@get`] for the inference rules.
 #[proc_macro_attribute]
 pub fn delete(args: TokenStream, item: TokenStream) -> TokenStream {
     method::expand("delete", args.into(), item.into())
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// Cedar entity identity, for authorizing a type by instance with `Granted<R>`.
+///
+/// Fields take `#[resource(id)]`, `#[resource(attr)]` (`attr = "key"` renames) and
+/// `#[resource(parent = "Folder")]`. `id_with = method` computes the id; `attrs_with = method`
+/// merges extra attributes, panicking on a key a field already supplies. `owned_with = method`
+/// answers `owned_by`; `scope_with = path` answers `ScopedTable::scope_condition`.
+///
+/// ```ignore
+/// #[derive(PolicyResource)]
+/// #[resource(entity_type = "Widget")]
+/// struct Widget {
+///     #[resource(id)]              id: u32,
+///     #[resource(attr)]            region: String,
+///     #[resource(parent = "Folder")] folder_id: String,
+///     name: String,
+/// }
+/// ```
+///
+/// With `policy-sea-orm`, `#[resource(scope)]` emits `ScopedTable` (every lookup confined to that
+/// column) and `#[resource(key)]` adds `ScopedRow`, keyed on the column the route matches.
+///
+/// ```ignore
+/// #[derive(DeriveEntityModel, PolicyResource)]
+/// #[sea_orm(table_name = "connections")]
+/// #[resource(entity_type = "Connection")]
+/// pub struct Model {
+///     #[sea_orm(primary_key)]        pub id: Uuid,
+///     #[resource(id, attr, key)]     pub name: String,
+///     #[resource(parent = "Tenant", scope)] pub tenant_id: String,
+/// }
+///
+/// let row = Model::load_scoped("primary".to_owned(), &db, "acme").await?;
+/// ```
+///
+/// `#[resource(key(FindByPair))]` on each column taking part emits a named `Lookup` marker:
+///
+/// ```ignore
+/// #[resource(entity_type = "Revision")]
+/// pub struct Model {
+///     #[sea_orm(primary_key)]                        pub id: Uuid,
+///     #[resource(id, key(FindByWidget, FindByPair))] pub widget: String,
+///     #[resource(key(FindByPair))]                   pub revision: i64,
+///     #[resource(scope)]                             pub tenant_id: String,
+/// }
+///
+/// // …and the asset names the way in rather than the row:
+/// #[asset(with = FindByPair, profile = AppGrants, actions = RevisionAction)]
+/// pub struct RevisionByPair;
+/// ```
+///
+/// A composite lookup gets a key struct (`FindByPairKey`) so same-typed segments can't transpose.
+/// Every lookup is built on `ScopedTable::scoped`, so all stay confined to the scope.
+///
+/// `#[resource(filter = …)]`, repeatable and `AND`ed, adds a SeaORM condition to every query:
+///
+/// ```ignore
+/// #[resource(entity_type = "Revision", filter = Column::DeletedAt.is_null())]
+/// ```
+#[proc_macro_derive(PolicyResource, attributes(resource))]
+pub fn derive_policy_resource(input: TokenStream) -> TokenStream {
+    by_role(|| policy_resource::expand(input.into()), || Ok(TS2::new()))
+}
+
+/// An asset's action vocabulary as one enum: a marker per variant, `impl ActionTable`, and
+/// `ALL` / `as_static`. Every default but the audit category comes from the names:
+///
+/// | | Default | Override |
+/// |---|---|---|
+/// | Cedar action | `snake_case` of the variant | `#[action(name = …)]` |
+/// | capability | `{prefix}.{action}` | `#[action(capability = …)]` |
+/// | description | the variant's doc comment | `#[action(description = …)]` |
+/// | resource noun | enum name less `Action`/`Actions` | `#[actions(resource = …)]` |
+/// | capability prefix | `snake_case` of the resource | `#[actions(prefix = …)]` |
+/// | check entity type | `{Resource}Collection` | `#[actions(entity_type = …)]` |
+/// | check entity id | `"collection"` | `#[actions(entity_id = …)]` |
+///
+/// `event = …` takes a `&'static str` const expression, such as `EventType::X.as_static()`.
+/// `capable = <path>` gates on an existing capability marker instead of declaring one:
+///
+/// ```ignore
+/// #[derive(Actions)]
+/// #[actions(resource = "Connection")]
+/// pub enum ConnectionAction {
+///     #[action(capable = catalog::ConnectionsRead, event = EventType::DataAccess.as_static())]
+///     ReadConnection,
+///     #[action(capable = catalog::ConnectionsWrite, event = EventType::AdminUpdate.as_static())]
+///     WriteConnection,
+/// }
+/// ```
+///
+/// ```ignore
+/// #[derive(Actions)]
+/// pub enum WidgetAction {
+///     /// List and view data source definitions.
+///     #[action(event = EventType::DataAccess.as_static())]
+///     Read,
+///     /// Remove data source definitions.
+///     #[action(event = EventType::AdminDelete.as_static())]
+///     Delete,
+///     /// Nothing coarse to check — the instance decides.
+///     #[action(instance_only)]
+///     Ping,
+/// }
+///
+/// impl Granting for Source {
+///     type Actions = WidgetAction;
+///     // …
+/// }
+/// ```
+#[proc_macro_derive(Actions, attributes(actions, action))]
+pub fn derive_actions(input: TokenStream) -> TokenStream {
+    actions::expand(input.into())
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }
@@ -381,7 +602,63 @@ pub fn delete(args: TokenStream, item: TokenStream) -> TokenStream {
 /// ```
 #[proc_macro_attribute]
 pub fn capability(args: TokenStream, item: TokenStream) -> TokenStream {
-    capability::expand(args.into(), item.into()).into()
+    let item: TS2 = item.into();
+    by_role(
+        || Ok(capability::expand(args.into(), item.clone())),
+        || Ok(item.clone()),
+    )
+}
+
+/// One route's way into a resource: the `Granting` impl, from the application's profile and
+/// the row's own [`fetch`] lookup.
+///
+/// [`fetch`]: https://docs.rs/doxa-policy/latest/doxa_policy/fetch/index.html
+///
+/// ```ignore
+/// #[doxa::asset(profile = AppGrants, actions = WidgetAction)]
+/// pub struct Source { /* … */ }
+/// ```
+///
+/// A second route key over the same row is a unit struct naming the row, which keeps one identity:
+///
+/// ```ignore
+/// #[doxa::asset(row = Source, key = Uuid, profile = AppGrants, actions = WidgetAction)]
+/// pub struct WidgetById;
+/// ```
+///
+/// | Option | Default |
+/// |---|---|
+/// | `profile` | required — the application's `GrantProfile` |
+/// | `actions` | required — the enum deriving `Actions` |
+/// | `row` | `Self` — or the lookup's, with `with` |
+/// | `key` | `<Row as FetchByKey<State>>::Key`; `key = pk` for the row's own id |
+/// | `with` | none — names a `Lookup`, which carries the row and the key |
+/// | `list` | none — `list = tenant` adds a tenant-confined `Scoping` |
+/// | `confine` | none — a `RowRule` (and `ListRule`, with `list`) for everyone but a super admin |
+/// | `ctx` | the profile's |
+/// | `source` | the profile's — and the state follows it |
+/// | `error` | the profile's |
+/// | `load_with` | `FetchByKey::fetch`, confined to the caller's tenant |
+///
+/// `load_with` is handed the whole `Ctx`, so confining it to the caller's tenant is its own job;
+/// prefer `with`, whose lookup sees only the scope.
+///
+/// `list = tenant` confines a listing to the tenant and applies no other policy condition.
+#[proc_macro_attribute]
+pub fn asset(args: TokenStream, item: TokenStream) -> TokenStream {
+    use doxa_macro_support::{tag, Role, Side};
+    let (args, item): (TS2, TS2) = (args.into(), item.into());
+    // An API crate's browser names entities, never assets.
+    if Role::current() == Role::Api {
+        return asset::expand(args, item)
+            .map(|s| tag(Side::Server, s))
+            .unwrap_or_else(syn::Error::into_compile_error)
+            .into();
+    }
+    by_role(
+        || asset::expand(args.clone(), item.clone()),
+        || asset::expand_client(args.clone(), item.clone()),
+    )
 }
 
 /// Generic operation attribute for cases where the HTTP method must be
@@ -395,4 +672,434 @@ pub fn operation(args: TokenStream, item: TokenStream) -> TokenStream {
     method::expand_operation(args.into(), item.into())
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
+}
+
+/// Bring in the prelude for this crate's role: server or client.
+///
+/// ```ignore
+/// doxa::prelude!();
+/// ```
+#[proc_macro]
+pub fn prelude(input: TokenStream) -> TokenStream {
+    role::prelude(input.into(), proc_macro::Span::call_site().local_file())
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// A server's handlers in this module and below, wrapped in one layer stack.
+///
+/// ```ignore
+/// #[doxa::service(layers = admin)]
+/// pub struct WidgetsAdmin;
+/// ```
+#[proc_macro_attribute]
+pub fn service(args: TokenStream, item: TokenStream) -> TokenStream {
+    app::service(args.into(), item.into())
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// A layer stack services share: `fn(Routes, &State) -> Routes`, documented by `docs`.
+///
+/// ```ignore
+/// #[doxa::layers(docs = [doxa::auth::AuthDocs])]
+/// pub fn protected(routes: Routes, state: &AppState) -> Routes { routes.layer(auth(state)) }
+/// ```
+#[proc_macro_attribute]
+pub fn layers(args: TokenStream, item: TokenStream) -> TokenStream {
+    app::layers(args.into(), item.into())
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// The state this crate's handlers are mounted under; a crate has one.
+#[proc_macro_derive(State)]
+pub fn derive_state(input: TokenStream) -> TokenStream {
+    let input = syn::parse_macro_input!(input as syn::DeriveInput);
+    app::derive_state(input)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// A wire type: serde both ways, `ToSchema`, `Debug`, `PartialEq` and `Clone`, in both halves.
+///
+/// `#[dto(query)]` adds `IntoParams`; `#[dto(skip(Debug))]` drops a default. The client half
+/// keeps serde and `Clone` whatever `skip` says, and strips derives it has no use for.
+///
+/// ```
+/// doxa::prelude!();
+///
+/// #[dto]
+/// pub struct Rename { pub name: String }
+///
+/// #[dto(query)]
+/// pub struct Filter { pub contains: Option<String> }
+///
+/// let back: Rename = serde_json::from_str(&serde_json::to_string(&Rename { name: "a".into() }).unwrap()).unwrap();
+/// assert_eq!(back, Rename { name: "a".into() });
+/// ```
+///
+/// A `skip` it doesn't know is an error:
+///
+/// ```compile_fail
+/// doxa::prelude!();
+///
+/// #[dto(skip(Hash))]
+/// pub struct Rename { pub name: String }
+/// ```
+///
+/// ```
+/// doxa::prelude!();
+///
+/// #[dto(skip(Debug))]
+/// pub struct Rename { pub name: String }
+/// ```
+///
+/// A `Nullable<T>` field tells absent from `null`; `#[omit_none]` on an `Option<T>` leaves
+/// `None` out rather than sending `null`:
+///
+/// ```
+/// doxa::prelude!();
+///
+/// #[dto]
+/// pub struct Edit {
+///     pub note: Nullable<String>,
+///     #[omit_none] pub name: Option<String>,
+/// }
+///
+/// let e: Edit = serde_json::from_str(r#"{"note":null}"#).unwrap();
+/// assert_eq!(e, Edit { note: Nullable::Null, name: None });
+/// assert_eq!(serde_json::to_string(&Edit { note: Nullable::Absent, name: None }).unwrap(), "{}");
+/// ```
+///
+/// `Option<Option<T>>` is refused in favour of `Nullable<T>`:
+///
+/// ```compile_fail
+/// doxa::prelude!();
+///
+/// #[dto]
+/// pub struct Edit { pub note: Option<Option<String>> }
+/// ```
+///
+/// ```
+/// doxa::prelude!();
+///
+/// #[dto]
+/// pub struct Edit { pub note: Nullable<String> }
+/// ```
+///
+/// ```compile_fail
+/// doxa::prelude!();
+///
+/// #[dto]
+/// pub struct Edit { #[omit_none] pub name: String }
+/// ```
+///
+/// ```
+/// doxa::prelude!();
+///
+/// #[dto]
+/// pub struct Edit { #[omit_none] pub name: Option<String> }
+/// ```
+///
+/// A query string can't send `null`:
+///
+/// ```compile_fail
+/// doxa::prelude!();
+///
+/// #[dto(query)]
+/// pub struct Filter { pub note: Nullable<String> }
+/// ```
+///
+/// ```
+/// doxa::prelude!();
+///
+/// #[dto(query)]
+/// pub struct Filter { pub note: Option<String> }
+/// ```
+#[proc_macro_attribute]
+pub fn dto(args: TokenStream, item: TokenStream) -> TokenStream {
+    let (args, item): (TS2, TS2) = (args.into(), item.into());
+    by_role(
+        || dto::expand(args.clone(), item.clone(), false),
+        || dto::expand(args.clone(), item.clone(), true),
+    )
+}
+
+/// The function that builds this server's OpenAPI document, which a generated client crate's
+/// `build.rs` reads as `__doxa_spec()`. It must need no state or I/O.
+///
+/// ```ignore
+/// #[doxa::spec]
+/// pub fn api_doc() -> doxa::OpenApi {
+///     let (_, api) = routes().split_for_parts();
+///     ApiDocBuilder::new().title("Orders").merge(api).build()
+/// }
+/// ```
+#[proc_macro_attribute]
+pub fn spec(args: TokenStream, item: TokenStream) -> TokenStream {
+    let expand = || -> syn::Result<proc_macro2::TokenStream> {
+        if !args.is_empty() {
+            return Err(syn::Error::new(
+                proc_macro2::Span::call_site(),
+                "`#[spec]` takes no arguments",
+            ));
+        }
+        let item: syn::ItemFn = syn::parse(item)?;
+        if !item.sig.inputs.is_empty() {
+            return Err(syn::Error::new_spanned(
+                &item.sig.inputs,
+                "a client's build script calls this with nothing, so it takes no arguments",
+            ));
+        }
+        let name = &item.sig.ident;
+        Ok(quote::quote! {
+            #item
+
+            /// This server's OpenAPI document, for a generated client crate's `build.rs`.
+            #[doc(hidden)]
+            pub fn __doxa_spec() -> ::doxa::OpenApi {
+                ::doxa::__private::IntoSpec::into_spec(#name())
+            }
+        })
+    };
+    expand()
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// Give an `ApiError` enum the failure classes it names: `common` (`Validation`, `NotFound`,
+/// `Forbidden`, `Internal`) and any `fault_set!`, injecting each variant it lacks. It goes
+/// above `#[dto]` and the derives.
+///
+/// ```ignore
+/// #[doxa::faults(common, crate::StoreFaults, not_found = Missing)]
+/// #[derive(Debug, thiserror::Error, Serialize, ToSchema, ApiError)]
+/// pub enum WidgetError { /* … */ }
+/// ```
+///
+/// A variant of a class's name must already answer its code:
+///
+/// ```
+/// #[doxa::faults(common)]
+/// #[derive(Debug, thiserror::Error, serde::Serialize, utoipa::ToSchema, doxa::ApiError)]
+/// enum E { #[error("gone")] #[api(status = 404, code = "not_found")] NotFound(String) }
+/// ```
+///
+/// ```compile_fail
+/// #[doxa::faults(common)]
+/// #[derive(Debug, thiserror::Error, serde::Serialize, utoipa::ToSchema, doxa::ApiError)]
+/// enum E { #[error("gone")] #[api(status = 404, code = "missing")] NotFound(String) }
+/// ```
+#[proc_macro_attribute]
+pub fn faults(args: TokenStream, item: TokenStream) -> TokenStream {
+    faults::attribute(args.into(), item.into())
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// Register failure classes any `#[doxa::faults]` enum can name, and the source error they
+/// convert from: `fault_set! { pub StoreFaults from ::sqlx::Error { conflict: Conflict = 409 "conflict" } }`,
+/// at the crate root.
+///
+/// The set is an enum you convert the source into; `#[faults(StoreFaults)]` then writes
+/// `From<StoreFaults>` and `From<sqlx::Error>` (server only, and not with `wire`).
+#[proc_macro]
+pub fn fault_set(input: TokenStream) -> TokenStream {
+    faults::fault_set(input.into())
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// One step of `#[faults]` reading its sets.
+#[doc(hidden)]
+#[proc_macro]
+pub fn __faults_chain(input: TokenStream) -> TokenStream {
+    faults::chain_step(input.into())
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// A type a route's `Grant<…>` guards, named by `key`: `#[entity(key = OrderKey)]`.
+///
+/// Its entity type is its name unless `name = "…"` says otherwise; a server asset guarding it
+/// says `entity = …`, and both must agree on the name and the key's fields.
+#[proc_macro_attribute]
+pub fn entity(args: TokenStream, item: TokenStream) -> TokenStream {
+    entity::expand(args.into(), item.into())
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// `From` both ways between this type and its wire copy: `#[mirror(api::OnError)]`.
+///
+/// Every field converts through `Into`; a field or variant only one side has doesn't compile.
+#[proc_macro_attribute]
+pub fn mirror(args: TokenStream, item: TokenStream) -> TokenStream {
+    mirror::expand(args.into(), item.into())
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// The binary's `fn main`. On `async fn start()` alone, or `#[doxa::main(Cli, init = f)]` on
+/// `async fn main(cli: Cli)`, which runs every subcommand but the reserved `start(cli, stop)`.
+#[proc_macro_attribute]
+pub fn main(args: TokenStream, item: TokenStream) -> TokenStream {
+    boot::expand(args.into(), item.into())
+        .unwrap_or_else(|e| {
+            // The stub keeps "`main` function not found" from following the real error.
+            let e = e.into_compile_error();
+            quote::quote!(#e fn main() {})
+        })
+        .into()
+}
+
+/// Keep this item only in the server half, e.g. `#[server] use sea_orm::DatabaseConnection;`.
+#[proc_macro_attribute]
+pub fn server(args: TokenStream, item: TokenStream) -> TokenStream {
+    role::only(doxa_macro_support::Side::Server, args.into(), item.into())
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// Keep this item only in the client half.
+#[proc_macro_attribute]
+pub fn client(args: TokenStream, item: TokenStream) -> TokenStream {
+    role::only(doxa_macro_support::Side::Client, args.into(), item.into())
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// Expand the routes inside as the client half whatever this crate's role, for doctests.
+#[doc(hidden)]
+#[proc_macro]
+pub fn __as_client(input: TokenStream) -> TokenStream {
+    method::expand_as_client(input.into())
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// The files of the dist in `DOXA_DIST` at compile time, or none when it is unset, so an
+/// `embed` build without `doxa build` still compiles. `option_env!` makes cargo track it.
+#[doc(hidden)]
+#[proc_macro]
+pub fn __embedded_dist(_: TokenStream) -> TokenStream {
+    let files = match std::env::var("DOXA_DIST") {
+        Ok(dir) => {
+            let file = format!("{}/embed.rs", dir.trim_end_matches('/'));
+            quote::quote! { ::core::include!(#file) }
+        }
+        Err(_) => quote::quote! { &[] },
+    };
+    quote::quote! {{
+        const _: ::core::option::Option<&str> = ::core::option_env!("DOXA_DIST");
+        #files
+    }}
+    .into()
+}
+
+/// Keep these items only in the server half; unlike `#[server]`, works on `mod x;`.
+///
+/// ```ignore
+/// doxa::server_only! {
+///     mod store;
+/// }
+/// ```
+#[proc_macro]
+pub fn server_only(input: TokenStream) -> TokenStream {
+    doxa_macro_support::tag(doxa_macro_support::Side::Server, input.into()).into()
+}
+
+/// Make these items `pub` in the client half, which is the crate's public API, and leave
+/// them as written on the server.
+///
+/// ```ignore
+/// doxa::client_pub! {
+///     mod api;
+/// }
+/// ```
+#[proc_macro]
+pub fn client_pub(input: TokenStream) -> TokenStream {
+    role::client_pub(input.into())
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// Keep these items only in the client half.
+#[proc_macro]
+pub fn client_only(input: TokenStream) -> TokenStream {
+    doxa_macro_support::tag(doxa_macro_support::Side::Client, input.into()).into()
+}
+
+/// The id the client cache stores a value under.
+///
+/// `#[identity(entity = "Widget", id = id, key = WidgetKey { name })]`. `id` must
+/// never change; `key` also writes `From<&Widget> for WidgetKey`. In the client half
+/// it writes `From<Cached<Widget>> for Widget`, so the type must be `Clone`.
+#[proc_macro_derive(Identity, attributes(identity))]
+pub fn derive_identity(input: TokenStream) -> TokenStream {
+    role::derive_identity(input.into())
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// `doxa::Patch<A>` for a partial-update DTO: each `Option<T>` / `Nullable<T>` field writes the
+/// column of the same name on any `ActiveModel` with `#[derive(PatchTarget)]`.
+#[proc_macro_derive(Patch, attributes(patch))]
+pub fn derive_patch(input: TokenStream) -> TokenStream {
+    patch::expand_patch(input.into())
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// The columns a `#[derive(Patch)]` DTO may write, on a sea-orm `Model` beside `DeriveEntityModel`:
+/// all but the primary key, `#[resource(id)]`, `#[resource(scope)]` and `#[patch(skip)]`.
+#[proc_macro_derive(PatchTarget, attributes(patch))]
+pub fn derive_patch_target(input: TokenStream) -> TokenStream {
+    patch::expand_target(input.into())
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// `doxa::files::HasFiles` for the model's `ActiveModel`, from its `#[file(bucket = B)]` columns,
+/// so `save_with_files` keeps their uploads once the row commits.
+#[proc_macro_derive(Files, attributes(file))]
+pub fn derive_files(input: TokenStream) -> TokenStream {
+    files::expand(input.into())
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// A validating extractor wrapper: in the server half, `Json`, `Form` and `Query` inside it are
+/// extracted, checked by its [`Validates`](../doxa/wire/trait.Validates.html) impl, and refused
+/// with a `422` per failing field.
+///
+/// ```ignore
+/// #[derive(doxa::Validator)]
+/// pub struct Valid<E>(pub E);
+///
+/// impl<T: validator::Validate> doxa::wire::Validates for Valid<Json<T>> {
+///     type Value = T;
+///     fn check(v: &T) -> Result<(), FieldErrors> { v.validate().map_err(FieldErrors::from) }
+/// }
+/// ```
+#[proc_macro_derive(Validator)]
+pub fn derive_validator(input: TokenStream) -> TokenStream {
+    validator::expand(input.into())
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// `ToSchema` in the client half, where there is no OpenAPI document to describe.
+#[doc(hidden)]
+#[proc_macro_derive(ClientToSchema, attributes(schema))]
+pub fn derive_client_to_schema(_input: TokenStream) -> TokenStream {
+    TokenStream::new()
+}
+
+/// `IntoParams` in the client half.
+#[doc(hidden)]
+#[proc_macro_derive(ClientIntoParams, attributes(param, into_params))]
+pub fn derive_client_into_params(_input: TokenStream) -> TokenStream {
+    TokenStream::new()
 }

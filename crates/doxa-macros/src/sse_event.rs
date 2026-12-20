@@ -5,7 +5,7 @@
 //! 1. A [`SseEventMeta`][meta] impl mapping each variant to its SSE
 //!    `event:` frame name (snake-case by default, overridable per variant
 //!    with `#[sse(name = "…")]`).
-//! 2. The enum's [`utoipa::ToSchema`] / [`utoipa::PartialSchema`] impls,
+//! 2. The enum's `utoipa::ToSchema` / `utoipa::PartialSchema` impls,
 //!    emitting a **discriminated** `oneOf`: each variant becomes its own
 //!    `#/components/schemas/<Enum>_<Variant>` component and the union
 //!    carries an OpenAPI `discriminator`. This is the verbose, tooling-
@@ -69,7 +69,10 @@ pub fn expand(input: TokenStream) -> Result<TokenStream> {
     let meta_impl = expand_meta(&enum_name, &variants);
     let schema_impl = expand_schema(&enum_name, tag, serde.content.as_deref(), &variants);
 
+    let scope = crate::utoipa_in_scope();
+
     Ok(quote! {
+        #scope
         #meta_impl
         #schema_impl
     })
@@ -125,17 +128,17 @@ fn expand_schema(
         let tag_value = &v.tag_value;
 
         oneof_items.push(quote! {
-            .item(::utoipa::openapi::RefOr::Ref(
-                ::utoipa::openapi::Ref::from_schema_name(#comp_name),
+            .item(::doxa::__private::utoipa::openapi::RefOr::Ref(
+                ::doxa::__private::utoipa::openapi::Ref::from_schema_name(#comp_name),
             ))
         });
         mapping_entries.push(quote! { (#tag_value, #comp_ref) });
 
         // The tag literal property: { "type": "string", "enum": ["<tag_value>"] }.
         let tag_property = quote! {
-            ::utoipa::openapi::RefOr::T(::utoipa::openapi::Schema::Object(
-                ::utoipa::openapi::ObjectBuilder::new()
-                    .schema_type(::utoipa::openapi::schema::Type::String)
+            ::doxa::__private::utoipa::openapi::RefOr::T(::doxa::__private::utoipa::openapi::Schema::Object(
+                ::doxa::__private::utoipa::openapi::ObjectBuilder::new()
+                    .schema_type(::doxa::__private::utoipa::openapi::schema::Type::String)
                     .enum_values(::core::option::Option::Some([#tag_value]))
                     .build(),
             ))
@@ -149,14 +152,14 @@ fn expand_schema(
             (Some(content), VariantKind::Newtype(payload)) => {
                 let pname = payload_name_expr(payload);
                 quote! {
-                    ::utoipa::openapi::RefOr::T(::utoipa::openapi::Schema::Object(
-                        ::utoipa::openapi::ObjectBuilder::new()
-                            .schema_type(::utoipa::openapi::schema::Type::Object)
+                    ::doxa::__private::utoipa::openapi::RefOr::T(::doxa::__private::utoipa::openapi::Schema::Object(
+                        ::doxa::__private::utoipa::openapi::ObjectBuilder::new()
+                            .schema_type(::doxa::__private::utoipa::openapi::schema::Type::Object)
                             .property(#tag, #tag_property)
                             .property(
                                 #content,
-                                ::utoipa::openapi::RefOr::Ref(
-                                    ::utoipa::openapi::Ref::from_schema_name(#pname),
+                                ::doxa::__private::utoipa::openapi::RefOr::Ref(
+                                    ::doxa::__private::utoipa::openapi::Ref::from_schema_name(#pname),
                                 ),
                             )
                             .required(#tag)
@@ -167,9 +170,9 @@ fn expand_schema(
             }
             // Adjacent tagging, unit: { tag: <lit> }.
             (Some(_), VariantKind::Unit) => quote! {
-                ::utoipa::openapi::RefOr::T(::utoipa::openapi::Schema::Object(
-                    ::utoipa::openapi::ObjectBuilder::new()
-                        .schema_type(::utoipa::openapi::schema::Type::Object)
+                ::doxa::__private::utoipa::openapi::RefOr::T(::doxa::__private::utoipa::openapi::Schema::Object(
+                    ::doxa::__private::utoipa::openapi::ObjectBuilder::new()
+                        .schema_type(::doxa::__private::utoipa::openapi::schema::Type::Object)
                         .property(#tag, #tag_property)
                         .required(#tag)
                         .build(),
@@ -179,14 +182,14 @@ fn expand_schema(
             (None, VariantKind::Newtype(payload)) => {
                 let pname = payload_name_expr(payload);
                 quote! {
-                    ::utoipa::openapi::RefOr::T(::utoipa::openapi::Schema::AllOf(
-                        ::utoipa::openapi::AllOfBuilder::new()
-                            .item(::utoipa::openapi::RefOr::Ref(
-                                ::utoipa::openapi::Ref::from_schema_name(#pname),
+                    ::doxa::__private::utoipa::openapi::RefOr::T(::doxa::__private::utoipa::openapi::Schema::AllOf(
+                        ::doxa::__private::utoipa::openapi::AllOfBuilder::new()
+                            .item(::doxa::__private::utoipa::openapi::RefOr::Ref(
+                                ::doxa::__private::utoipa::openapi::Ref::from_schema_name(#pname),
                             ))
-                            .item(::utoipa::openapi::RefOr::T(::utoipa::openapi::Schema::Object(
-                                ::utoipa::openapi::ObjectBuilder::new()
-                                    .schema_type(::utoipa::openapi::schema::Type::Object)
+                            .item(::doxa::__private::utoipa::openapi::RefOr::T(::doxa::__private::utoipa::openapi::Schema::Object(
+                                ::doxa::__private::utoipa::openapi::ObjectBuilder::new()
+                                    .schema_type(::doxa::__private::utoipa::openapi::schema::Type::Object)
                                     .property(#tag, #tag_property)
                                     .required(#tag)
                                     .build(),
@@ -197,9 +200,9 @@ fn expand_schema(
             }
             // Internal tagging, unit: { tag: <lit> }.
             (None, VariantKind::Unit) => quote! {
-                ::utoipa::openapi::RefOr::T(::utoipa::openapi::Schema::Object(
-                    ::utoipa::openapi::ObjectBuilder::new()
-                        .schema_type(::utoipa::openapi::schema::Type::Object)
+                ::doxa::__private::utoipa::openapi::RefOr::T(::doxa::__private::utoipa::openapi::Schema::Object(
+                    ::doxa::__private::utoipa::openapi::ObjectBuilder::new()
+                        .schema_type(::doxa::__private::utoipa::openapi::schema::Type::Object)
                         .property(#tag, #tag_property)
                         .required(#tag)
                         .build(),
@@ -212,15 +215,15 @@ fn expand_schema(
             (Some(content), VariantKind::Struct(fields)) => {
                 let props = struct_field_props(fields);
                 quote! {
-                    ::utoipa::openapi::RefOr::T(::utoipa::openapi::Schema::Object(
-                        ::utoipa::openapi::ObjectBuilder::new()
-                            .schema_type(::utoipa::openapi::schema::Type::Object)
+                    ::doxa::__private::utoipa::openapi::RefOr::T(::doxa::__private::utoipa::openapi::Schema::Object(
+                        ::doxa::__private::utoipa::openapi::ObjectBuilder::new()
+                            .schema_type(::doxa::__private::utoipa::openapi::schema::Type::Object)
                             .property(#tag, #tag_property)
                             .property(
                                 #content,
-                                ::utoipa::openapi::RefOr::T(::utoipa::openapi::Schema::Object(
-                                    ::utoipa::openapi::ObjectBuilder::new()
-                                        .schema_type(::utoipa::openapi::schema::Type::Object)
+                                ::doxa::__private::utoipa::openapi::RefOr::T(::doxa::__private::utoipa::openapi::Schema::Object(
+                                    ::doxa::__private::utoipa::openapi::ObjectBuilder::new()
+                                        .schema_type(::doxa::__private::utoipa::openapi::schema::Type::Object)
                                         #(#props)*
                                         .build(),
                                 )),
@@ -235,9 +238,9 @@ fn expand_schema(
             (None, VariantKind::Struct(fields)) => {
                 let props = struct_field_props(fields);
                 quote! {
-                    ::utoipa::openapi::RefOr::T(::utoipa::openapi::Schema::Object(
-                        ::utoipa::openapi::ObjectBuilder::new()
-                            .schema_type(::utoipa::openapi::schema::Type::Object)
+                    ::doxa::__private::utoipa::openapi::RefOr::T(::doxa::__private::utoipa::openapi::Schema::Object(
+                        ::doxa::__private::utoipa::openapi::ObjectBuilder::new()
+                            .schema_type(::doxa::__private::utoipa::openapi::schema::Type::Object)
                             .property(#tag, #tag_property)
                             #(#props)*
                             .required(#tag)
@@ -267,27 +270,27 @@ fn expand_schema(
             for f in fields {
                 let ty = &f.ty;
                 component_pushes.push(quote! {
-                    <#ty as ::utoipa::ToSchema>::schemas(schemas);
+                    <#ty as ::doxa::__private::utoipa::ToSchema>::schemas(schemas);
                 });
             }
         }
     }
 
     quote! {
-        impl ::utoipa::PartialSchema for #enum_name {
-            fn schema() -> ::utoipa::openapi::RefOr<::utoipa::openapi::schema::Schema> {
-                ::utoipa::openapi::RefOr::T(::utoipa::openapi::Schema::OneOf(
-                    ::utoipa::openapi::OneOfBuilder::new()
+        impl ::doxa::__private::utoipa::PartialSchema for #enum_name {
+            fn schema() -> ::doxa::__private::utoipa::openapi::RefOr<::doxa::__private::utoipa::openapi::schema::Schema> {
+                ::doxa::__private::utoipa::openapi::RefOr::T(::doxa::__private::utoipa::openapi::Schema::OneOf(
+                    ::doxa::__private::utoipa::openapi::OneOfBuilder::new()
                         #(#oneof_items)*
                         .discriminator(::core::option::Option::Some(
-                            ::utoipa::openapi::Discriminator::with_mapping(#tag, [#(#mapping_entries),*]),
+                            ::doxa::__private::utoipa::openapi::Discriminator::with_mapping(#tag, [#(#mapping_entries),*]),
                         ))
                         .build(),
                 ))
             }
         }
 
-        impl ::utoipa::ToSchema for #enum_name {
+        impl ::doxa::__private::utoipa::ToSchema for #enum_name {
             fn name() -> ::std::borrow::Cow<'static, str> {
                 ::std::borrow::Cow::Borrowed(#enum_name_str)
             }
@@ -295,7 +298,7 @@ fn expand_schema(
             fn schemas(
                 schemas: &mut ::std::vec::Vec<(
                     ::std::string::String,
-                    ::utoipa::openapi::RefOr<::utoipa::openapi::schema::Schema>,
+                    ::doxa::__private::utoipa::openapi::RefOr<::doxa::__private::utoipa::openapi::schema::Schema>,
                 )>,
             ) {
                 #(#component_pushes)*
@@ -325,7 +328,7 @@ struct ParsedVariant {
 
 enum VariantKind {
     Unit,
-    Newtype(Type),
+    Newtype(Box<Type>),
     Struct(Vec<StructField>),
 }
 
@@ -350,7 +353,7 @@ fn parse_variant(variant: &Variant, rename_all: Option<&str>) -> Result<ParsedVa
     let kind = match &variant.fields {
         Fields::Unit => VariantKind::Unit,
         Fields::Unnamed(fields) if fields.unnamed.len() == 1 => {
-            VariantKind::Newtype(fields.unnamed[0].ty.clone())
+            VariantKind::Newtype(Box::new(fields.unnamed[0].ty.clone()))
         }
         Fields::Named(fields) => VariantKind::Struct(
             fields
@@ -530,7 +533,7 @@ fn struct_field_props(fields: &[StructField]) -> Vec<TokenStream> {
                 quote! { .required(#name) }
             };
             quote! {
-                .property(#name, <#ty as ::utoipa::PartialSchema>::schema())
+                .property(#name, <#ty as ::doxa::__private::utoipa::PartialSchema>::schema())
                 #required
             }
         })
@@ -554,7 +557,7 @@ fn is_option(ty: &Type) -> bool {
 fn payload_name_expr(ty: &Type) -> TokenStream {
     match composed_generic_name(ty) {
         Some(name) => quote! { #name },
-        None => quote! { <#ty as ::utoipa::ToSchema>::name() },
+        None => quote! { <#ty as ::doxa::__private::utoipa::ToSchema>::name() },
     }
 }
 
@@ -565,20 +568,36 @@ fn payload_name_expr(ty: &Type) -> TokenStream {
 /// inside the parent's own schema — and recursed into, so no inner `$ref`
 /// dangles regardless of nesting depth.
 fn emit_registration(ty: &Type, name_expr: TokenStream) -> Vec<TokenStream> {
+    let args = generic_args(ty);
+
+    // utoipa refs a generic argument by its base ident (`Wrap<A>` -> `Wrap`); use the composed name.
+    let rewrites = args.iter().filter_map(|arg| {
+        let composed = composed_generic_name(arg)?;
+        Some(quote! {
+            ::doxa::__private::rewrite_schema_refs(
+                &mut __schema,
+                <#arg as ::doxa::__private::utoipa::ToSchema>::name().as_ref(),
+                #composed,
+            );
+        })
+    });
+
     let mut out = vec![quote! {
         {
             let __name = ::std::string::String::from(#name_expr);
             if !schemas.iter().any(|(__n, _)| *__n == __name) {
-                schemas.push((__name, <#ty as ::utoipa::PartialSchema>::schema()));
+                let mut __schema = <#ty as ::doxa::__private::utoipa::PartialSchema>::schema();
+                #(#rewrites)*
+                schemas.push((__name, __schema));
             }
-            <#ty as ::utoipa::ToSchema>::schemas(schemas);
+            <#ty as ::doxa::__private::utoipa::ToSchema>::schemas(schemas);
         }
     }];
-    for arg in generic_args(ty) {
-        out.extend(emit_registration(
-            &arg,
-            quote! { <#arg as ::utoipa::ToSchema>::name() },
-        ));
+
+    // Recurse under the *composed* name so the argument component matches the
+    // rewritten ref above.
+    for arg in &args {
+        out.extend(emit_registration(arg, payload_name_expr(arg)));
     }
     out
 }

@@ -11,10 +11,55 @@ struct CapabilityArgs {
     checks: Vec<CheckArgs>,
 }
 
-struct CheckArgs {
-    action: LitStr,
-    entity_type: LitStr,
-    entity_id: LitStr,
+/// The id half of a check: a literal, or bare `tenant` for the caller's tenant.
+#[derive(Clone)]
+pub(crate) enum EntityId {
+    Literal(LitStr),
+    Tenant,
+}
+
+impl EntityId {
+    /// A literal id, for a default the derive works out rather than reads.
+    pub fn literal(value: &str, span: proc_macro2::Span) -> Self {
+        EntityId::Literal(LitStr::new(value, span))
+    }
+
+    pub fn tokens(&self) -> TokenStream {
+        match self {
+            EntityId::Literal(id) => quote!(::doxa::policy::ResourceId::Literal(#id)),
+            EntityId::Tenant => quote!(::doxa::policy::ResourceId::Tenant),
+        }
+    }
+}
+
+/// `entity_id = "collection"` or `entity_id = tenant`.
+pub(crate) fn parse_entity_id(input: ParseStream) -> syn::Result<EntityId> {
+    if input.peek(LitStr) {
+        return Ok(EntityId::Literal(input.parse()?));
+    }
+
+    let ident: Ident = input.parse().map_err(|_| {
+        input.error("expected a string literal, or the bare word `tenant` for the request's tenant")
+    })?;
+
+    if ident == "tenant" {
+        Ok(EntityId::Tenant)
+    } else {
+        Err(syn::Error::new(
+            ident.span(),
+            format!(
+                "unknown `entity_id` form `{ident}`; expected a string literal such as \
+                 \"collection\", or the bare word `tenant`",
+            ),
+        ))
+    }
+}
+
+/// One `(action, entity_type, entity_id)` triple.
+pub(crate) struct CheckArgs {
+    pub action: LitStr,
+    pub entity_type: LitStr,
+    pub entity_id: EntityId,
 }
 
 mod kw {
@@ -48,7 +93,7 @@ impl Parse for CheckArgs {
             } else if lookahead.peek(kw::entity_id) {
                 content.parse::<kw::entity_id>()?;
                 content.parse::<Token![=]>()?;
-                entity_id = Some(content.parse::<LitStr>()?);
+                entity_id = Some(parse_entity_id(&content)?);
             } else {
                 return Err(lookahead.error());
             }
@@ -115,21 +160,36 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
         }
     };
 
-    let struct_name = &input.ident;
-    let const_name = Ident::new(
-        &format!("_DOXA_CAPABILITY_{struct_name}"),
-        struct_name.span(),
-    );
-    let cap_name = &args.name;
-    let cap_description = &args.description;
+    let declaration = declare(&input.ident, &args.name, &args.description, &args.checks);
 
-    let check_tokens: Vec<_> = args
-        .checks
+    quote! {
+        #input
+        #declaration
+    }
+}
+
+/// The capability const, its `Capable` impl on `marker`, and its catalog registration.
+pub(crate) fn declare(
+    marker: &Ident,
+    name: &LitStr,
+    description: &LitStr,
+    checks: &[CheckArgs],
+) -> TokenStream {
+    let const_name = Ident::new(&format!("_DOXA_CAPABILITY_{marker}"), marker.span());
+    // Only an API crate belongs to a service; a shared library's capabilities serve every one.
+    let package = if doxa_macro_support::Role::current() == doxa_macro_support::Role::Api {
+        let package = crate::role::package();
+        quote!(::core::option::Option::Some(#package))
+    } else {
+        quote!(::core::option::Option::None)
+    };
+
+    let check_tokens: Vec<_> = checks
         .iter()
         .map(|c| {
             let action = &c.action;
             let entity_type = &c.entity_type;
-            let entity_id = &c.entity_id;
+            let entity_id = c.entity_id.tokens();
             quote! {
                 ::doxa::policy::CapabilityCheck {
                     action: #action,
@@ -141,17 +201,21 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
         .collect();
 
     quote! {
-        #input
-
         #[doc(hidden)]
+        #[allow(non_upper_case_globals)]
         const #const_name: ::doxa::policy::Capability = ::doxa::policy::Capability {
-            name: #cap_name,
-            description: #cap_description,
+            name: #name,
+            description: #description,
             checks: &[#(#check_tokens),*],
         };
 
-        impl ::doxa::policy::Capable for #struct_name {
+        impl ::doxa::policy::Capable for #marker {
             const CAPABILITY: &'static ::doxa::policy::Capability = &#const_name;
+        }
+
+        // For `doxa::policy::capabilities()`; nothing without the `catalog` feature.
+        ::doxa::policy::inventory::submit! {
+            ::doxa::policy::capability::Declared { package: #package, capability: &#const_name }
         }
     }
 }

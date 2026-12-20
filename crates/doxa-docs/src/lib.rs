@@ -45,6 +45,7 @@
 //! use futures_core::Stream;
 //! use serde::{Deserialize, Serialize};
 //! use std::convert::Infallible;
+//! # #[derive(Clone, doxa::State)] struct NoState;
 //!
 //! // ----- Typed error envelope ----------------------------------------------
 //! //
@@ -185,11 +186,20 @@
 #![deny(missing_docs)]
 #![deny(rustdoc::broken_intra_doc_links)]
 
+mod app;
+mod attachment;
 mod builder;
+mod client_meta;
 mod contribution;
+#[cfg(feature = "cors")]
+mod cors;
 mod doc_params;
 mod doc_responses;
 mod doc_traits;
+mod dry_run;
+mod error_responses;
+mod etag;
+pub mod extract;
 mod extractor;
 mod handler_ops;
 mod headers;
@@ -197,33 +207,49 @@ mod inner_schema;
 mod mount;
 mod private_dispatch;
 mod problem;
+#[cfg(feature = "proxy")]
+mod proxy;
+#[cfg(feature = "trace")]
+mod route_span;
 mod router_ext;
 mod routes_macro;
+mod schemas;
+mod spa;
 mod sse;
 mod ui;
+mod valid;
 
+pub use app::{app, spec, Routes};
+pub use attachment::Attachment;
 pub use builder::{ApiDoc, ApiDocBuilder, BuildError, SseSpecVersion};
 pub use contribution::{
     apply_badge_to_operation, apply_contribution, record_required_permission, BadgeContribution,
-    DocumentedLayer, LayerContribution, ResponseContribution, SecurityContribution,
+    DocumentedLayer, LayerContribution, OperationContribution, ResponseContribution,
+    SecurityContribution,
 };
+#[cfg(feature = "cors")]
+pub use cors::Cors;
 pub use doc_params::DocHeaderEntry;
 pub use doc_responses::DocResponseBody;
 pub use doc_traits::{
-    DocHeaderParams, DocOperationSecurity, DocPathParams, DocPathScalar, DocQueryParams,
-    DocRequestBody, PathScalar,
+    DocHeaderParams, DocOperationContribution, DocOperationSecurity, DocPathParams, DocPathScalar,
+    DocQueryParams, DocRequestBody, PathScalar,
 };
+pub use etag::{ETagLayer, ETagService};
 pub use extractor::Header;
 pub use handler_ops::{operation_for_method_mut, ApidocHandlerOps};
 pub use headers::{DocumentedHeader, HeaderParam};
 pub use inner_schema::{ApidocHandlerSchemas, InnerToSchema};
 pub use mount::{mount_docs, MountDocsExt, MountOpts};
 pub use problem::{ApiErrorBody, ProblemDetails};
+#[cfg(feature = "proxy")]
+pub use proxy::proxy;
 pub use router_ext::OpenApiRouterExt;
+pub use spa::{Dist, EmbeddedFiles, MountSpaExt, Spa};
 pub use sse::{SseEventMeta, SseStream};
 
-#[cfg(feature = "docs-scalar")]
 pub use ui::{DeveloperTools, DocumentDownload, ScalarConfig, ScalarLayout, ScalarTheme};
+pub use valid::{InnerRejection, ValidRejection};
 
 // Re-export the companion proc-macro crate so consumers only need
 // `doxa` on their dependency list to write an event-stream
@@ -231,7 +257,10 @@ pub use ui::{DeveloperTools, DocumentDownload, ScalarConfig, ScalarLayout, Scala
 // (enabled by default) so the proc-macro compile cost can be opted
 // out of when the derives aren't needed.
 #[cfg(feature = "macros")]
-pub use doxa_macros::{capability, delete, get, operation, patch, post, put, ApiError, SseEvent};
+pub use doxa_macros::{
+    asset, capability, delete, get, layers, operation, patch, post, put, spec, Actions, ApiError,
+    PolicyResource, SseEvent, State,
+};
 
 // Re-export the underlying utoipa types so consumers depend on a single
 // crate. Each re-export is explicit (no glob) so the public surface is
@@ -258,17 +287,52 @@ pub type ApiResult<T, E> = Result<T, E>;
 pub mod __private {
     pub use tracing;
 
-    /// Audit outcome attached to response extensions by
-    /// `#[derive(ApiError)]`'s generated `IntoResponse` impl.
-    ///
-    /// Lives here so the macro can reference it without depending on
-    /// `doxa-audit`. The `AuditLayer` reads this from response
-    /// extensions and maps it to `doxa_audit::Outcome`.
+    /// The caller's tenant, left in extensions by the auth layer for the route span to record.
+    #[derive(Debug, Clone)]
+    pub struct SpanTenant(pub String);
+
+    /// What `#[dto]` registers its schema name with.
+    pub mod schemas {
+        pub use crate::schemas::Named;
+    }
+    pub use inventory;
+
+    pub use crate::dry_run::AnswerDryRun;
+
+    pub use crate::app::{
+        crate_key, describe, mount, reach, stacked, Builtin, Key, Layers, Mount, Resolve, Service,
+        StackDocs, Stacked,
+    };
+
+    /// Named by `#[derive(Validator)]`'s extractor and doc impls.
+    pub use axum;
+    pub use utoipa;
+
+    /// Glob-imported by the macros beside anything utoipa derives.
+    pub mod scope {
+        pub use utoipa;
+    }
+
+    pub use crate::client_meta::{
+        stamp as stamp_client_meta, ClientMeta, EntityKnown, EntityOf, EntityUnknown,
+        IdentityKnown, IdentityOf, IdentityUnknown, IntoSpec, SchemaKnown, SchemaOf, SchemaUnknown,
+    };
+
+    #[cfg(feature = "embed")]
+    pub use doxa_macros::__embedded_dist as embedded_dist;
+
+    /// Referenced by `#[derive(PolicyResource)]` when building the
+    /// attribute map, so consumers need not depend on `serde_json`.
+    pub use serde_json;
+
+    /// The audit outcome a response carries, here so macros need not depend on `doxa-audit`.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum ResponseAuditOutcome {
         Allowed,
         Denied,
         Error,
+        /// Set only by [`AnswerDryRun`]: the guards passed and nothing ran.
+        Probe,
     }
 
     /// Trait for error types that declare their audit outcome per variant.
@@ -280,6 +344,18 @@ pub mod __private {
         fn audit_outcome(&self) -> ResponseAuditOutcome;
     }
 
+    /// An error's status and code as values, which `#[api(transparent)]` reads off the nested
+    /// error; `#[derive(ApiError)]` implements it.
+    pub trait HasApiMetadata {
+        /// HTTP status this value renders with.
+        fn api_status(&self) -> u16;
+        /// Machine-readable error code this value renders with.
+        fn api_code(&self) -> &'static str;
+    }
+
+    pub use crate::error_responses::merge_response_maps;
+    pub use crate::valid::document_rejections;
+
     // Autoref-specialized dispatch scaffolding referenced by the
     // method macro's generated per-handler `IntoParams` impls. Not
     // part of the public API.
@@ -288,11 +364,13 @@ pub mod __private {
         GenericArgSchemaContribution, GenericArgSchemaImplementedAdhoc,
         GenericArgSchemaMissingAdhoc, HeaderParamContribution, HeaderParamsImplementedAdhoc,
         HeaderParamsMissingAdhoc, InnerSchemaContribution, InnerSchemaImplementedAdhoc,
-        InnerSchemaMissingAdhoc, OpSecurityContribution, OpSecurityImplementedAdhoc,
+        InnerSchemaMissingAdhoc, OpContribution, OpContributionImplementedAdhoc,
+        OpContributionMissingAdhoc, OpSecurityContribution, OpSecurityImplementedAdhoc,
         OpSecurityMissingAdhoc, PathParamContribution, PathParamsImplementedAdhoc,
         PathParamsMissingAdhoc, PathScalarContribution, PathScalarImplementedAdhoc,
         PathScalarMissingAdhoc, QueryParamContribution, QueryParamsImplementedAdhoc,
-        QueryParamsMissingAdhoc, ResponseBodyContribution, ResponseBodyImplementedAdhoc,
+        QueryParamsMissingAdhoc, RequestBodyContribution, RequestBodyImplementedAdhoc,
+        RequestBodyMissingAdhoc, ResponseBodyContribution, ResponseBodyImplementedAdhoc,
         ResponseBodyMissingAdhoc,
     };
 
@@ -304,4 +382,54 @@ pub mod __private {
     // `doxa::routes!` can call into it without requiring the
     // caller crate to declare `utoipa-axum` as a direct dependency.
     pub use utoipa_axum::routes as utoipa_axum_routes;
+
+    /// Rewrites `#/components/schemas/{from}` refs to `{to}`, so `Wrap<A>` and `Wrap<B>`
+    /// payloads don't collapse onto utoipa's one `Wrap` component.
+    pub fn rewrite_schema_refs(
+        schema: &mut ::utoipa::openapi::RefOr<::utoipa::openapi::schema::Schema>,
+        from: &str,
+        to: &str,
+    ) {
+        use ::utoipa::openapi::schema::{AdditionalProperties, ArrayItems, Schema};
+        use ::utoipa::openapi::RefOr;
+
+        match schema {
+            RefOr::Ref(reference) => {
+                if reference.ref_location == format!("#/components/schemas/{from}") {
+                    reference.ref_location = format!("#/components/schemas/{to}");
+                }
+            }
+            RefOr::T(Schema::Object(object)) => {
+                for value in object.properties.values_mut() {
+                    rewrite_schema_refs(value, from, to);
+                }
+                if let Some(AdditionalProperties::RefOr(inner)) =
+                    object.additional_properties.as_deref_mut()
+                {
+                    rewrite_schema_refs(inner, from, to);
+                }
+            }
+            RefOr::T(Schema::Array(array)) => {
+                if let ArrayItems::RefOrSchema(items) = &mut array.items {
+                    rewrite_schema_refs(items, from, to);
+                }
+            }
+            RefOr::T(Schema::OneOf(one_of)) => {
+                for item in one_of.items.iter_mut() {
+                    rewrite_schema_refs(item, from, to);
+                }
+            }
+            RefOr::T(Schema::AllOf(all_of)) => {
+                for item in all_of.items.iter_mut() {
+                    rewrite_schema_refs(item, from, to);
+                }
+            }
+            RefOr::T(Schema::AnyOf(any_of)) => {
+                for item in any_of.items.iter_mut() {
+                    rewrite_schema_refs(item, from, to);
+                }
+            }
+            _ => {}
+        }
+    }
 }

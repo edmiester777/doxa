@@ -1,0 +1,16 @@
+//! The browser app: pages that call the server's routes as functions.
+
+use doxa::ui::prelude::*;
+
+mod {things};
+{uses}
+#[doxa::start]
+fn start() {
+    App::new(Router::new().page::<Home>()).mount("#app");
+}
+
+#[page("/")]
+fn Home() -> View {
+    view! {
+{home}    }
+}

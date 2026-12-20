@@ -50,6 +50,8 @@ pub struct InferredAttrs {
     /// Inner type of the first `Json<T>` parameter, searched through
     /// recognized transparent wrappers.
     pub request_body: Option<Type>,
+    /// The `Json<T>` body is under an `Option`, so a request may leave it out.
+    pub optional_body: bool,
     /// Full argument types in declaration order. Emitted into the
     /// per-handler `IntoParams` dispatch struct for trait-based
     /// contribution.
@@ -107,6 +109,7 @@ pub fn infer(item_fn: &ItemFn) -> InferredAttrs {
         if inferred.request_body.is_none() {
             if let Some(body_ty) = find_json_inner(&pat_type.ty) {
                 inferred.request_body = Some(body_ty.clone());
+                inferred.optional_body = optional_json(&pat_type.ty);
             }
         }
 
@@ -275,9 +278,28 @@ fn wrapper_and_inner(ty: &Type) -> Option<(&'static str, &Type)> {
     Some((wrapper, inner))
 }
 
-/// Walk through single-generic wrappers (Valid, Authenticated, …) to
-/// find the inner type of the first `Json<T>` reached. Returns `None`
-/// if no `Json` is present in the type tree.
+/// Whether the `Json<T>` in `ty` is under an `Option`, so the body may be left out.
+fn optional_json(ty: &Type) -> bool {
+    let Type::Path(TypePath { path, .. }) = ty else {
+        return false;
+    };
+    let Some(last) = path.segments.last() else {
+        return false;
+    };
+    let PathArguments::AngleBracketed(args) = &last.arguments else {
+        return false;
+    };
+    let Some(GenericArgument::Type(inner)) = args.args.first() else {
+        return false;
+    };
+    match last.ident.to_string().as_str() {
+        "Json" => false,
+        "Option" => matches!(wrapper_and_inner(inner), Some(("Json", _))),
+        _ => optional_json(inner),
+    }
+}
+
+/// The `T` of the first `Json<T>` under single-generic wrappers (`Valid`, …), if any.
 fn find_json_inner(ty: &Type) -> Option<&Type> {
     // Direct Json<T>?
     if let Some(("Json", inner)) = wrapper_and_inner(ty) {
@@ -381,6 +403,7 @@ impl InferredAttrs {
         self,
         fn_ident: &syn::Ident,
         path_param_names: &[String],
+        declared_path: Option<&TokenStream>,
         user_keys: &[&str],
     ) -> InferredTokens {
         let mut attr_additions = TokenStream::new();
@@ -505,7 +528,7 @@ impl InferredAttrs {
                         // schemas here, so pass a throwaway operation
                         // and let the impl mutate it without effect.
                         let mut __throwaway_op =
-                            ::utoipa::openapi::path::OperationBuilder::new().build();
+                            ::doxa::__private::utoipa::openapi::path::OperationBuilder::new().build();
                         ::doxa::__private::ResponseBodyContribution::<
                             #ret_ty,
                         >::new()
@@ -526,13 +549,22 @@ impl InferredAttrs {
         // resolves to the autoref-fallback no-op and the operation
         // is left unchanged.
         let arg_types_for_ops = self.arg_types.clone();
+        let optional_body = self.optional_body.then(|| {
+            quote! {
+                if let ::core::option::Option::Some(__body) = __op.request_body.as_mut() {
+                    __body.required = ::core::option::Option::Some(
+                        ::doxa::__private::utoipa::openapi::Required::False,
+                    );
+                }
+            }
+        });
         pre_items.extend(quote! {
             impl ::doxa::ApidocHandlerOps for #path_struct_ident {
                 fn augment(
-                    __paths: &mut ::utoipa::openapi::path::Paths,
+                    __paths: &mut ::doxa::__private::utoipa::openapi::path::Paths,
                 ) {
-                    let __path_str = <Self as ::utoipa::Path>::path();
-                    let __methods = <Self as ::utoipa::Path>::methods();
+                    let __path_str = <Self as ::doxa::__private::utoipa::Path>::path();
+                    let __methods = <Self as ::doxa::__private::utoipa::Path>::methods();
                     let __item = match __paths.paths.get_mut(&__path_str) {
                         ::core::option::Option::Some(item) => item,
                         ::core::option::Option::None => return,
@@ -556,6 +588,28 @@ impl InferredAttrs {
                                 >::new()
                                 .__describe(__op);
                             }
+                            {
+                                #[allow(unused_imports)]
+                                use ::doxa::__private::{
+                                    OpContributionImplementedAdhoc as _,
+                                    OpContributionMissingAdhoc as _,
+                                };
+                                ::doxa::__private::OpContribution::<
+                                    #arg_types_for_ops,
+                                >::new()
+                                .__describe(__op);
+                            }
+                            {
+                                #[allow(unused_imports)]
+                                use ::doxa::__private::{
+                                    RequestBodyImplementedAdhoc as _,
+                                    RequestBodyMissingAdhoc as _,
+                                };
+                                ::doxa::__private::RequestBodyContribution::<
+                                    #arg_types_for_ops,
+                                >::new()
+                                .__describe(__op);
+                            }
                         )*
                         // Schemas referenced by the response body are
                         // already collected via `ApidocHandlerSchemas`
@@ -564,10 +618,15 @@ impl InferredAttrs {
                         // dispatch signature requires it.
                         let mut __schemas: ::std::vec::Vec<(
                             ::std::string::String,
-                            ::utoipa::openapi::RefOr<::utoipa::openapi::schema::Schema>,
+                            ::doxa::__private::utoipa::openapi::RefOr<::doxa::__private::utoipa::openapi::schema::Schema>,
                         )> = ::std::vec::Vec::new();
                         #response_body_ops_tt
                         drop(__schemas);
+                        #optional_body
+                        ::doxa::__private::stamp_client_meta(
+                            __op,
+                            <Self as ::doxa::__private::ClientMeta>::meta(),
+                        );
                     }
                 }
             }
@@ -583,7 +642,7 @@ impl InferredAttrs {
                 fn collect(
                     __out: &mut ::std::vec::Vec<(
                         ::std::string::String,
-                        ::utoipa::openapi::RefOr<::utoipa::openapi::schema::Schema>,
+                        ::doxa::__private::utoipa::openapi::RefOr<::doxa::__private::utoipa::openapi::schema::Schema>,
                     )>,
                 ) {
                     let _ = &__out;
@@ -623,6 +682,15 @@ impl InferredAttrs {
             if !self.arg_types.is_empty() {
                 let arg_types = &self.arg_types;
                 let names_lits: Vec<_> = path_param_names.iter().map(|s| s.as_str()).collect();
+                let path_names = match declared_path {
+                    Some(path) => quote! {
+                        let __names: ::std::vec::Vec<&'static str> =
+                            ::doxa::wire::path_names(#path).collect();
+                        #[allow(non_snake_case)]
+                        let __PATH_NAMES: &[&'static str] = &__names;
+                    },
+                    None => quote! { const __PATH_NAMES: &[&'static str] = &[#(#names_lits),*]; },
+                };
 
                 // Build the IntoParams body: one adhoc-dispatched
                 // `__collect()` call per arg per role, extending a
@@ -630,13 +698,13 @@ impl InferredAttrs {
                 // they don't leak to the caller's scope. Path probes
                 // receive the URL-template `{name}` list.
                 pre_items.extend(quote! {
-                    impl ::utoipa::IntoParams for #path_struct_ident {
+                    impl ::doxa::__private::utoipa::IntoParams for #path_struct_ident {
                         fn into_params(
                             _: impl ::core::ops::Fn()
-                                -> ::core::option::Option<::utoipa::openapi::path::ParameterIn>,
-                        ) -> ::std::vec::Vec<::utoipa::openapi::path::Parameter> {
-                            const __PATH_NAMES: &[&'static str] = &[#(#names_lits),*];
-                            let mut __out: ::std::vec::Vec<::utoipa::openapi::path::Parameter> =
+                                -> ::core::option::Option<::doxa::__private::utoipa::openapi::path::ParameterIn>,
+                        ) -> ::std::vec::Vec<::doxa::__private::utoipa::openapi::path::Parameter> {
+                            #path_names
+                            let mut __out: ::std::vec::Vec<::doxa::__private::utoipa::openapi::path::Parameter> =
                                 ::std::vec::Vec::new();
                             #(
                                 {

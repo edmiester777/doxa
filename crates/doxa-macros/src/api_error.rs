@@ -50,11 +50,17 @@ pub fn expand(input: TokenStream) -> Result<TokenStream> {
     let into_response = generate_into_response(&enum_name, &variants);
     let into_responses = generate_into_responses(&enum_name, &variants);
     let audit_outcome = generate_audit_outcome(&enum_name, &variants);
+    let api_metadata = generate_api_metadata(&enum_name, &variants);
+    let internal = generate_from_internal(&enum_name, &variants)?;
+    let scope = crate::utoipa_in_scope();
 
     Ok(quote! {
+        #scope
         #into_response
         #into_responses
         #audit_outcome
+        #api_metadata
+        #internal
     })
 }
 
@@ -67,6 +73,20 @@ struct ParsedVariant {
     /// Audit outcome declared via `#[api(outcome = "denied")]`.
     /// Defaults to `"error"` when omitted.
     outcome: Option<String>,
+    /// `#[api(transparent)]`: status, code and outcome come from the nested value.
+    transparent: bool,
+    /// Declared via `#[api(internal)]`: the variant `doxa::Internal` converts into.
+    internal: bool,
+}
+
+impl ParsedVariant {
+    /// The nested type a transparent variant delegates to.
+    fn delegate(&self) -> Option<&Type> {
+        match (&self.shape, self.transparent) {
+            (VariantShape::SingleField(inner), true) => Some(inner),
+            _ => None,
+        }
+    }
 }
 
 enum VariantShape {
@@ -97,12 +117,75 @@ fn parse_variant(variant: &Variant) -> Result<ParsedVariant> {
         _ => VariantShape::Other,
     };
 
+    // Delegation needs somewhere to delegate to, and a literal status
+    // next to `transparent` is two answers to one question.
+    if args.transparent {
+        if !matches!(shape, VariantShape::SingleField(_)) {
+            return Err(Error::new_spanned(
+                variant,
+                "`#[api(transparent)]` needs exactly one unnamed field to delegate to",
+            ));
+        }
+        if args.status.is_some() {
+            return Err(Error::new_spanned(
+                attr,
+                "`#[api(transparent)]` reads the status from the nested value — drop `status`",
+            ));
+        }
+        if args.code_is_explicit {
+            return Err(Error::new_spanned(
+                attr,
+                "`#[api(transparent)]` reads the code from the nested value — drop `code`",
+            ));
+        }
+        if args.outcome.is_some() {
+            return Err(Error::new_spanned(
+                attr,
+                "`#[api(transparent)]` reads the outcome from the nested value — drop `outcome`",
+            ));
+        }
+    }
+    if args.internal {
+        if args.transparent {
+            return Err(Error::new_spanned(
+                attr,
+                "`#[api(internal)]` and `#[api(transparent)]` can't share a variant",
+            ));
+        }
+        let holds_message = match &variant.fields {
+            Fields::Unit => true,
+            Fields::Unnamed(f) => f.unnamed.len() == 1,
+            Fields::Named(_) => false,
+        };
+        if !holds_message {
+            return Err(Error::new_spanned(
+                variant,
+                "`#[api(internal)]` goes on a unit variant or one holding the message, `Internal(String)`",
+            ));
+        }
+    }
+
+    // Transparent variants carry no status of their own; the placeholder
+    // is never emitted, because every site that would use it delegates.
+    let status = match (args.status, args.transparent) {
+        (Some(status), _) => status,
+        (None, true) => 0,
+        (None, false) => {
+            return Err(Error::new_spanned(
+                attr,
+                "api attribute requires `status = N`",
+            ))
+        }
+    };
+
     Ok(ParsedVariant {
         ident: variant.ident.clone(),
         shape,
-        status: args.status,
+        status,
         code: args.code,
         outcome: args.outcome,
+        transparent: args.transparent,
+        internal: args.internal,
     })
 }
 
@@ -123,9 +206,17 @@ fn parse_api_attr_args(attr: &Attribute, variant_ident: &Ident) -> Result<ApiAtt
     let mut status: Option<u16> = None;
     let mut code: Option<String> = None;
     let mut outcome: Option<String> = None;
+    let mut transparent = false;
+    let mut internal = false;
 
     attr.parse_nested_meta(|meta| {
-        if meta.path.is_ident("status") {
+        if meta.path.is_ident("transparent") {
+            transparent = true;
+            Ok(())
+        } else if meta.path.is_ident("internal") {
+            internal = true;
+            Ok(())
+        } else if meta.path.is_ident("status") {
             let value: Expr = meta.value()?.parse()?;
             status = Some(parse_u16_lit(&value)?);
             Ok(())
@@ -134,6 +225,9 @@ fn parse_api_attr_args(attr: &Attribute, variant_ident: &Ident) -> Result<ApiAtt
             code = Some(parse_str_lit(&value)?);
             Ok(())
         } else if meta.path.is_ident("outcome") {
+            if outcome.is_some() {
+                return Err(meta.error("`outcome` is given twice"));
+            }
             let value: Expr = meta.value()?.parse()?;
             let s = parse_str_lit(&value)?;
             match s.as_str() {
@@ -147,24 +241,61 @@ fn parse_api_attr_args(attr: &Attribute, variant_ident: &Ident) -> Result<ApiAtt
             outcome = Some(s);
             Ok(())
         } else {
-            Err(meta.error("unknown api key — supported: `status`, `code`, `outcome`"))
+            Err(meta.error(
+                "unknown api key — supported: `status`, `code`, `outcome`, `transparent`, `internal`",
+            ))
         }
     })?;
 
-    let status =
-        status.ok_or_else(|| Error::new_spanned(attr, "api attribute requires `status = N`"))?;
+    let code_is_explicit = code.is_some();
     let code = code.unwrap_or_else(|| to_snake_case(&variant_ident.to_string()));
     Ok(ApiAttrArgs {
         status,
         code,
+        code_is_explicit,
         outcome,
+        transparent,
+        internal,
     })
 }
 
 struct ApiAttrArgs {
-    status: u16,
+    /// `None` for a transparent variant, which has no status of its own.
+    status: Option<u16>,
     code: String,
+    /// Whether `code` was written out, as opposed to derived from the
+    /// variant name — a transparent variant may have neither.
+    code_is_explicit: bool,
     outcome: Option<String>,
+    transparent: bool,
+    internal: bool,
+}
+
+/// `From<doxa::Internal>` for the one `#[api(internal)]` variant, if any.
+fn generate_from_internal(enum_name: &Ident, variants: &[ParsedVariant]) -> Result<TokenStream> {
+    let mut internal = variants.iter().filter(|v| v.internal);
+    let Some(v) = internal.next() else {
+        return Ok(TokenStream::new());
+    };
+    if let Some(again) = internal.next() {
+        return Err(Error::new_spanned(
+            &again.ident,
+            "only one variant can be `#[api(internal)]`",
+        ));
+    }
+    let ident = &v.ident;
+    let build = match v.shape {
+        VariantShape::Unit => quote!(Self::#ident),
+        _ => quote!(Self::#ident(::core::convert::From::from(internal.0))),
+    };
+    Ok(quote! {
+        impl ::core::convert::From<::doxa::Internal> for #enum_name {
+            #[allow(unused_variables)]
+            fn from(internal: ::doxa::Internal) -> Self {
+                #build
+            }
+        }
+    })
 }
 
 /// Convert a `PascalCase` identifier to `snake_case`. Used as the
@@ -222,6 +353,18 @@ fn generate_into_response(enum_name: &Ident, variants: &[ParsedVariant]) -> Toke
         let code_lit = LitStr::new(code_str, proc_macro2::Span::call_site());
         let status_lit = LitInt::new(&format!("{status}u16"), proc_macro2::Span::call_site());
 
+        // A transparent variant reads both off the nested value, so the
+        // outer literals never appear.
+        if v.transparent {
+            return quote! {
+                Self::#ident(inner) => (
+                    ::doxa::__private::HasApiMetadata::api_status(inner),
+                    ::doxa::__private::HasApiMetadata::api_code(inner),
+                    #variant_name_lit,
+                )
+            };
+        }
+
         let pattern = match &v.shape {
             VariantShape::Unit => quote! { Self::#ident },
             VariantShape::SingleField(_) => quote! { Self::#ident(..) },
@@ -249,9 +392,9 @@ fn generate_into_response(enum_name: &Ident, variants: &[ParsedVariant]) -> Toke
 
     quote! {
         #[automatically_derived]
-        impl ::axum::response::IntoResponse for #enum_name {
-            fn into_response(self) -> ::axum::response::Response {
-                use ::axum::response::IntoResponse as _;
+        impl ::doxa::__private::axum::response::IntoResponse for #enum_name {
+            fn into_response(self) -> ::doxa::__private::axum::response::Response {
+                use ::doxa::__private::axum::response::IntoResponse as _;
 
                 // Capture the Display string before the borrow in the match.
                 let detail: ::std::string::String = ::std::string::ToString::to_string(&self);
@@ -300,9 +443,9 @@ fn generate_into_response(enum_name: &Ident, variants: &[ParsedVariant]) -> Toke
                     error: self,
                 };
 
-                let status = ::axum::http::StatusCode::from_u16(status_u16)
-                    .unwrap_or(::axum::http::StatusCode::INTERNAL_SERVER_ERROR);
-                let response = (status, ::axum::Json(body)).into_response();
+                let status = ::doxa::__private::axum::http::StatusCode::from_u16(status_u16)
+                    .unwrap_or(::doxa::__private::axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+                let response = (status, ::doxa::__private::axum::Json(body)).into_response();
 
                 // Attach outcome to response extensions (when audit is enabled).
                 #audit_inject
@@ -325,10 +468,10 @@ fn variant_error_schema(v: &ParsedVariant) -> TokenStream {
         VariantShape::Unit => {
             // Unit variant serializes as `"VariantName"` — a string constant.
             quote! {
-                ::utoipa::openapi::ObjectBuilder::new()
-                    .schema_type(::utoipa::openapi::schema::Type::String)
+                ::doxa::__private::utoipa::openapi::ObjectBuilder::new()
+                    .schema_type(::doxa::__private::utoipa::openapi::schema::Type::String)
                     .enum_values(::std::option::Option::Some([
-                        ::serde_json::json!(#variant_name),
+                        ::doxa::__private::serde_json::json!(#variant_name),
                     ]))
             }
         }
@@ -336,10 +479,10 @@ fn variant_error_schema(v: &ParsedVariant) -> TokenStream {
             // Newtype variant serializes as `{"VariantName": <inner>}`.
             // Resolve the inner type's schema via the trait system.
             quote! {
-                ::utoipa::openapi::ObjectBuilder::new()
+                ::doxa::__private::utoipa::openapi::ObjectBuilder::new()
                     .property(
                         #variant_name,
-                        <#inner_ty as ::utoipa::PartialSchema>::schema(),
+                        <#inner_ty as ::doxa::__private::utoipa::PartialSchema>::schema(),
                     )
                     .required(#variant_name)
             }
@@ -348,8 +491,8 @@ fn variant_error_schema(v: &ParsedVariant) -> TokenStream {
             // Struct/multi-field variants — fall back to a generic object.
             // A future improvement could enumerate the fields here.
             quote! {
-                ::utoipa::openapi::ObjectBuilder::new()
-                    .schema_type(::utoipa::openapi::schema::Type::Object)
+                ::doxa::__private::utoipa::openapi::ObjectBuilder::new()
+                    .schema_type(::doxa::__private::utoipa::openapi::schema::Type::Object)
             }
         }
     }
@@ -361,15 +504,15 @@ fn variant_example_error(v: &ParsedVariant) -> TokenStream {
     let variant_name_lit = LitStr::new(&v.ident.to_string(), proc_macro2::Span::call_site());
     match &v.shape {
         VariantShape::Unit => {
-            quote! { ::serde_json::json!(#variant_name_lit) }
+            quote! { ::doxa::__private::serde_json::json!(#variant_name_lit) }
         }
         VariantShape::SingleField(_) => {
             let msg = format!("example {} message", v.ident);
             let msg_lit = LitStr::new(&msg, proc_macro2::Span::call_site());
-            quote! { ::serde_json::json!({ #variant_name_lit: #msg_lit }) }
+            quote! { ::doxa::__private::serde_json::json!({ #variant_name_lit: #msg_lit }) }
         }
         VariantShape::Other => {
-            quote! { ::serde_json::json!({ #variant_name_lit: {} }) }
+            quote! { ::doxa::__private::serde_json::json!({ #variant_name_lit: {} }) }
         }
     }
 }
@@ -385,8 +528,25 @@ fn generate_into_responses(enum_name: &Ident, variants: &[ParsedVariant]) -> Tok
     // each group.
     let mut grouped: BTreeMap<u16, Vec<&ParsedVariant>> = BTreeMap::new();
     for v in variants {
+        // A transparent variant has no status of its own to group
+        // under; its statuses arrive with the nested map below.
+        if v.transparent {
+            continue;
+        }
         grouped.entry(v.status).or_default().push(v);
     }
+
+    let delegated = variants
+        .iter()
+        .filter_map(ParsedVariant::delegate)
+        .map(|inner| {
+            quote! {
+                ::doxa::__private::merge_response_maps(
+                    &mut map,
+                    <#inner as ::doxa::__private::utoipa::IntoResponses>::responses(),
+                );
+            }
+        });
 
     let entries = grouped.iter().map(|(status, group)| {
         let status_str = LitStr::new(&status.to_string(), proc_macro2::Span::call_site());
@@ -404,7 +564,7 @@ fn generate_into_responses(enum_name: &Ident, variants: &[ParsedVariant]) -> Tok
         // Code enum values for the `code` property.
         let code_enum_values = group.iter().map(|v| {
             let code_lit = LitStr::new(&v.code, proc_macro2::Span::call_site());
-            quote! { ::serde_json::json!(#code_lit) }
+            quote! { ::doxa::__private::serde_json::json!(#code_lit) }
         });
 
         // Per-variant error schemas for the `oneOf`.
@@ -428,9 +588,9 @@ fn generate_into_responses(enum_name: &Ident, variants: &[ParsedVariant]) -> Tok
 
             quote! {
                 {
-                    let example_value = ::utoipa::openapi::example::ExampleBuilder::new()
+                    let example_value = ::doxa::__private::utoipa::openapi::example::ExampleBuilder::new()
                         .summary(#summary_lit)
-                        .value(::std::option::Option::Some(::serde_json::json!({
+                        .value(::std::option::Option::Some(::doxa::__private::serde_json::json!({
                             "message": #variant_name_lit,
                             "status": #status_lit,
                             "code": #code_lit,
@@ -439,7 +599,7 @@ fn generate_into_responses(enum_name: &Ident, variants: &[ParsedVariant]) -> Tok
                         .build();
                     examples.insert(
                         ::std::string::String::from(#example_name),
-                        ::utoipa::openapi::RefOr::T(example_value),
+                        ::doxa::__private::utoipa::openapi::RefOr::T(example_value),
                     );
                 }
             }
@@ -449,35 +609,35 @@ fn generate_into_responses(enum_name: &Ident, variants: &[ParsedVariant]) -> Tok
             {
                 let mut examples: ::std::collections::BTreeMap<
                     ::std::string::String,
-                    ::utoipa::openapi::RefOr<::utoipa::openapi::example::Example>,
+                    ::doxa::__private::utoipa::openapi::RefOr<::doxa::__private::utoipa::openapi::example::Example>,
                 > = ::std::collections::BTreeMap::new();
                 #(#example_inserts)*
 
                 // Build per-status error oneOf.
-                let error_one_of = ::utoipa::openapi::OneOfBuilder::new()
+                let error_one_of = ::doxa::__private::utoipa::openapi::OneOfBuilder::new()
                     #(#error_schema_items)*;
 
                 // Build the full typed envelope for this status code.
-                let envelope = ::utoipa::openapi::ObjectBuilder::new()
+                let envelope = ::doxa::__private::utoipa::openapi::ObjectBuilder::new()
                     .property(
                         "message",
-                        ::utoipa::openapi::ObjectBuilder::new()
-                            .schema_type(::utoipa::openapi::schema::Type::String),
+                        ::doxa::__private::utoipa::openapi::ObjectBuilder::new()
+                            .schema_type(::doxa::__private::utoipa::openapi::schema::Type::String),
                     )
                     .required("message")
                     .property(
                         "status",
-                        ::utoipa::openapi::ObjectBuilder::new()
-                            .schema_type(::utoipa::openapi::schema::Type::Integer)
+                        ::doxa::__private::utoipa::openapi::ObjectBuilder::new()
+                            .schema_type(::doxa::__private::utoipa::openapi::schema::Type::Integer)
                             .enum_values(::std::option::Option::Some([
-                                ::serde_json::json!(#status_lit),
+                                ::doxa::__private::serde_json::json!(#status_lit),
                             ])),
                     )
                     .required("status")
                     .property(
                         "code",
-                        ::utoipa::openapi::ObjectBuilder::new()
-                            .schema_type(::utoipa::openapi::schema::Type::String)
+                        ::doxa::__private::utoipa::openapi::ObjectBuilder::new()
+                            .schema_type(::doxa::__private::utoipa::openapi::schema::Type::String)
                             .enum_values(::std::option::Option::Some([
                                 #(#code_enum_values),*
                             ])),
@@ -486,19 +646,19 @@ fn generate_into_responses(enum_name: &Ident, variants: &[ParsedVariant]) -> Tok
                     .property("error", error_one_of)
                     .required("error");
 
-                let content = ::utoipa::openapi::ContentBuilder::new()
+                let content = ::doxa::__private::utoipa::openapi::ContentBuilder::new()
                     .schema(::std::option::Option::Some(envelope))
                     .examples_from_iter(examples)
                     .build();
 
-                let response = ::utoipa::openapi::ResponseBuilder::new()
+                let response = ::doxa::__private::utoipa::openapi::ResponseBuilder::new()
                     .description(#description_lit)
                     .content("application/json", content)
                     .build();
 
                 map.insert(
                     ::std::string::String::from(#status_str),
-                    ::utoipa::openapi::RefOr::T(response),
+                    ::doxa::__private::utoipa::openapi::RefOr::T(response),
                 );
             }
         }
@@ -507,16 +667,17 @@ fn generate_into_responses(enum_name: &Ident, variants: &[ParsedVariant]) -> Tok
     let _ = enum_name;
     quote! {
         #[automatically_derived]
-        impl ::utoipa::IntoResponses for #enum_name {
+        impl ::doxa::__private::utoipa::IntoResponses for #enum_name {
             fn responses() -> ::std::collections::BTreeMap<
                 ::std::string::String,
-                ::utoipa::openapi::RefOr<::utoipa::openapi::response::Response>,
+                ::doxa::__private::utoipa::openapi::RefOr<::doxa::__private::utoipa::openapi::response::Response>,
             > {
                 let mut map: ::std::collections::BTreeMap<
                     ::std::string::String,
-                    ::utoipa::openapi::RefOr<::utoipa::openapi::response::Response>,
+                    ::doxa::__private::utoipa::openapi::RefOr<::doxa::__private::utoipa::openapi::response::Response>,
                 > = ::std::collections::BTreeMap::new();
                 #(#entries)*
+                #(#delegated)*
                 map
             }
         }
@@ -535,6 +696,15 @@ fn generate_into_responses(enum_name: &Ident, variants: &[ParsedVariant]) -> Tok
 fn generate_audit_outcome(enum_name: &Ident, variants: &[ParsedVariant]) -> TokenStream {
     let match_arms = variants.iter().map(|v| {
         let ident = &v.ident;
+
+        // The nested value declared its own outcomes per variant; an
+        // outer literal would flatten them all to one.
+        if v.transparent {
+            return quote! {
+                Self::#ident(inner) => ::doxa::__private::HasAuditOutcome::audit_outcome(inner)
+            };
+        }
+
         let outcome_path = match v.outcome.as_deref() {
             Some("allowed") => quote! { ::doxa::__private::ResponseAuditOutcome::Allowed },
             Some("denied") => quote! { ::doxa::__private::ResponseAuditOutcome::Denied },
@@ -560,5 +730,79 @@ fn generate_audit_outcome(enum_name: &Ident, variants: &[ParsedVariant]) -> Toke
                 }
             }
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// HasApiMetadata codegen
+// ---------------------------------------------------------------------------
+
+/// `impl HasApiMetadata`: the status and code as values, for an outer `#[api(transparent)]`.
+fn generate_api_metadata(enum_name: &Ident, variants: &[ParsedVariant]) -> TokenStream {
+    let arms: Vec<TokenStream> = variants
+        .iter()
+        .map(|v| {
+            let ident = &v.ident;
+
+            if v.transparent {
+                return quote! {
+                    Self::#ident(inner) => (
+                        ::doxa::__private::HasApiMetadata::api_status(inner),
+                        ::doxa::__private::HasApiMetadata::api_code(inner),
+                    )
+                };
+            }
+
+            let status_lit =
+                LitInt::new(&format!("{}u16", v.status), proc_macro2::Span::call_site());
+            let code_lit = LitStr::new(&v.code, proc_macro2::Span::call_site());
+            let pattern = match &v.shape {
+                VariantShape::Unit => quote! { Self::#ident },
+                VariantShape::SingleField(_) => quote! { Self::#ident(..) },
+                VariantShape::Other => quote! { Self::#ident { .. } },
+            };
+
+            quote! { #pattern => (#status_lit, #code_lit) }
+        })
+        .collect();
+
+    let status_arms = arms.clone();
+    let code_arms = arms;
+
+    quote! {
+        #[automatically_derived]
+        impl ::doxa::__private::HasApiMetadata for #enum_name {
+            fn api_status(&self) -> u16 {
+                let (status, _): (u16, &'static str) = match self {
+                    #(#status_arms),*
+                };
+                status
+            }
+
+            fn api_code(&self) -> &'static str {
+                let (_, code): (u16, &'static str) = match self {
+                    #(#code_arms),*
+                };
+                code
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use quote::quote;
+
+    #[test]
+    fn an_outcome_beside_transparent_is_refused() {
+        let err = super::expand(quote! {
+            enum E {
+                #[api(transparent, outcome = "denied")]
+                Inner(Other),
+            }
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("drop `outcome`"), "{err}");
     }
 }

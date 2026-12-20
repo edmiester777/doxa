@@ -1,0 +1,353 @@
+//! Authorizing where there is no request: a job, a queue consumer, a task.
+//!
+//! Mostly about the trail: grants and refusals reach it with nothing called, naming who did the work.
+
+#![cfg(all(feature = "full", feature = "policy-sea-orm"))]
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use doxa::audit::{AuditEvent, AuditLogger, Outcome};
+use doxa::auth::{
+    AuthorizeLoaded, CapabilityContext, FromState, GrantProfile, OffRequest, One, Refusal,
+};
+use doxa::policy::{AuthError, Capability, CapabilityChecker, Fetch, FetchByKey, ResourceEntity};
+use doxa::{asset, Actions, PolicyResource};
+use tokio::sync::mpsc::Receiver;
+
+// ---- the row ----------------------------------------------------------------
+
+/// Not a SeaORM model: a job's state is whatever the job holds, and this
+/// file has no database. The neutral fetch traits are the whole contract.
+#[derive(Debug, Clone, PartialEq, Eq, PolicyResource)]
+#[resource(entity_type = "Dataset")]
+pub struct Dataset {
+    #[resource(id)]
+    pub name: String,
+    pub tenant: String,
+}
+
+/// The job's own store, standing in for a connection.
+pub struct Catalog(Vec<Dataset>);
+
+impl Fetch<Catalog> for Dataset {
+    type Error = std::convert::Infallible;
+}
+
+doxa::auth::route_key!(pub DatasetKey { name: String });
+
+impl FetchByKey<Catalog> for Dataset {
+    type Key = DatasetKey;
+
+    const KEY_NAMES: &'static [&'static str] = &["name"];
+
+    async fn fetch(
+        DatasetKey { name: key }: DatasetKey,
+        src: &Catalog,
+        scope: &str,
+    ) -> Result<Option<Self>, Self::Error> {
+        Ok(src
+            .0
+            .iter()
+            .find(|row| row.name == key && row.tenant == scope)
+            .cloned())
+    }
+}
+
+fn catalog() -> Catalog {
+    Catalog(vec![
+        Dataset {
+            name: "sales".to_owned(),
+            tenant: "acme".to_owned(),
+        },
+        // The same name under another tenant, so a lookup that ignored the
+        // scope would still find *a* row and pass.
+        Dataset {
+            name: "sales".to_owned(),
+            tenant: "globex".to_owned(),
+        },
+    ])
+}
+
+/// Declares `datasets.read`, so the coarse gate runs with no capability written here.
+#[derive(Debug, Clone, Copy, Actions)]
+#[actions(resource = "Dataset", prefix = "datasets")]
+pub enum DatasetAction {
+    /// Read one dataset.
+    #[action(verb = get)]
+    Read,
+}
+
+use dataset_action::Read;
+
+pub struct JobGrants;
+
+impl GrantProfile for JobGrants {
+    type Ctx = CapabilityContext;
+    type State = Catalog;
+    type Source = FromState<Catalog>;
+    type Error = std::convert::Infallible;
+}
+
+#[asset(row = Dataset, profile = JobGrants, actions = DatasetAction)]
+pub struct DatasetByName;
+
+// ---- the checker ------------------------------------------------------------
+
+/// Grants on a role, and refuses the coarse capability to anyone without
+/// it — so the two halves of the chain can be exercised separately.
+struct Roles;
+
+#[async_trait]
+impl CapabilityChecker for Roles {
+    async fn check(
+        &self,
+        _tenant: &str,
+        roles: &[String],
+        capability: &Capability,
+    ) -> Result<bool, AuthError> {
+        Ok(roles.iter().any(|role| role == capability.name))
+    }
+
+    async fn check_instance(
+        &self,
+        _tenant: &str,
+        roles: &[String],
+        _action: &str,
+        _resource: &ResourceEntity,
+    ) -> Result<bool, AuthError> {
+        Ok(roles.iter().any(|role| role == "datasets.read"))
+    }
+}
+
+// ---- harness ----------------------------------------------------------------
+
+fn caller(tenant: &str, roles: &[&str]) -> CapabilityContext {
+    CapabilityContext {
+        tenant_id: Some(tenant.to_owned()),
+        roles: roles.iter().map(|role| (*role).to_owned()).collect(),
+    }
+}
+
+/// A handle and the channel its events arrive on.
+fn work(tenant: &str, roles: &[&str]) -> (OffRequest<CapabilityContext>, Receiver<AuditEvent>) {
+    let (tx, rx) = tokio::sync::mpsc::channel(8);
+    let checker: Arc<dyn CapabilityChecker> = Arc::new(Roles);
+    (
+        OffRequest::new(caller(tenant, roles), checker, AuditLogger::from_sender(tx)),
+        rx,
+    )
+}
+
+// ---- the verdicts -----------------------------------------------------------
+
+/// The same chain with no request, and the state handed over rather than extracted.
+#[tokio::test]
+async fn a_job_authorizes_against_the_state_it_already_holds() {
+    let (work, _rx) = work("acme", &["datasets.read"]);
+
+    let dataset = work
+        .authorize::<One<DatasetByName, Read>>(
+            DatasetKey {
+                name: "sales".to_owned(),
+            },
+            &catalog(),
+        )
+        .await
+        .expect("granted");
+
+    assert_eq!(dataset.tenant, "acme");
+}
+
+/// The scope reaches the lookup, so a job running as one tenant does not
+/// reach another's row even where the name exists under both.
+#[tokio::test]
+async fn a_job_is_confined_to_its_callers_tenant() {
+    let (work, _rx) = work("globex", &["datasets.read"]);
+
+    let dataset = work
+        .authorize::<One<DatasetByName, Read>>(
+            DatasetKey {
+                name: "sales".to_owned(),
+            },
+            &catalog(),
+        )
+        .await
+        .expect("granted");
+
+    assert_eq!(dataset.tenant, "globex", "the other tenant's row came back");
+}
+
+// ---- and they are recorded --------------------------------------------------
+
+/// A grant reaches the trail with nothing called to make it happen.
+#[tokio::test]
+async fn a_grant_reaches_the_trail_with_no_request_anywhere() {
+    let (work, mut rx) = work("acme", &["datasets.read"]);
+
+    work.authorize::<One<DatasetByName, Read>>(
+        DatasetKey {
+            name: "sales".to_owned(),
+        },
+        &catalog(),
+    )
+    .await
+    .expect("granted");
+
+    // Dropping is the terminal, exactly as a response is under an
+    // `AuditLayer`. Nothing was called to arrange it.
+    drop(work);
+
+    let event = rx.recv().await.expect("an event was emitted");
+    assert_eq!(event.outcome, Outcome::Allowed);
+    assert_eq!(event.action, "read");
+    assert_eq!(event.resource_type.as_deref(), Some("Dataset"));
+    assert_eq!(event.resource_id.as_deref(), Some("sales"));
+    assert_eq!(event.tenant_id.as_deref(), Some("acme"));
+}
+
+/// A refusal is recorded once the handle drops, as a grant is.
+#[tokio::test]
+async fn a_refused_job_is_recorded_when_its_handle_drops() {
+    let (work, mut rx) = work("acme", &[]);
+
+    let refusal = work
+        .authorize::<One<DatasetByName, Read>>(
+            DatasetKey {
+                name: "sales".to_owned(),
+            },
+            &catalog(),
+        )
+        .await
+        .expect_err("the capability is not held");
+
+    assert!(matches!(refusal, Refusal::Denied { .. }), "{refusal:?}");
+    assert!(
+        rx.try_recv().is_err(),
+        "nothing is sent while the handle lives"
+    );
+    drop(work);
+
+    let event = rx.recv().await.expect("an event was emitted");
+    assert_eq!(event.outcome, Outcome::Denied);
+    assert_eq!(
+        event.action, "datasets.read",
+        "the capability, not the verb"
+    );
+    assert_eq!(event.error_message.as_deref(), Some("capability denied"));
+}
+
+/// Several decisions through one handle are one event.
+#[tokio::test]
+async fn every_decision_lands_on_one_event() {
+    let (work, mut rx) = work("acme", &["datasets.read"]);
+    for _ in 0..2 {
+        work.authorize::<One<DatasetByName, Read>>(
+            DatasetKey {
+                name: "sales".to_owned(),
+            },
+            &catalog(),
+        )
+        .await
+        .expect("granted");
+    }
+    work.finish();
+
+    let event = rx.recv().await.expect("an event was emitted");
+    assert_eq!(event.outcome, Outcome::Allowed);
+    assert!(rx.try_recv().is_err(), "a second event was sent");
+}
+
+/// The event names the principal the work ran as, with no token to take a subject from.
+#[tokio::test]
+async fn the_actor_names_the_job_that_did_the_work() {
+    let (work, mut rx) = work("acme", &["datasets.read"]);
+    let work = work.actor("job:reindex");
+
+    work.authorize::<One<DatasetByName, Read>>(
+        DatasetKey {
+            name: "sales".to_owned(),
+        },
+        &catalog(),
+    )
+    .await
+    .expect("granted");
+    drop(work);
+
+    let event = rx.recv().await.expect("an event was emitted");
+    assert_eq!(event.actor_sub.as_deref(), Some("job:reindex"));
+    // Naming the actor does not cost the roles, which `set_actor` replaces
+    // wholesale — the reason `actor` restates them.
+    assert_eq!(
+        event.actor_roles.as_deref(),
+        Some(&["datasets.read".to_owned()][..]),
+    );
+}
+
+/// A job that fails after being authorized says so, and the drop terminal
+/// does not overwrite it with `Allowed`.
+#[tokio::test]
+async fn a_job_that_fails_after_authorizing_records_the_failure() {
+    let (work, mut rx) = work("acme", &["datasets.read"]);
+
+    work.authorize::<One<DatasetByName, Read>>(
+        DatasetKey {
+            name: "sales".to_owned(),
+        },
+        &catalog(),
+    )
+    .await
+    .expect("granted");
+
+    work.event().emit_error("reindex failed: disk full");
+    drop(work);
+
+    let event = rx.recv().await.expect("an event was emitted");
+    assert_eq!(event.outcome, Outcome::Error);
+    assert_eq!(
+        event.error_message.as_deref(),
+        Some("reindex failed: disk full"),
+    );
+    assert!(
+        rx.try_recv().is_err(),
+        "the drop terminal must not send a second event",
+    );
+}
+
+// ---- the other door ---------------------------------------------------------
+
+/// `AuthorizeLoaded` through the same handle, for a row the job already loaded.
+#[tokio::test]
+async fn a_row_already_in_hand_is_decided_through_the_extensions() {
+    let (work, mut rx) = work("acme", &["datasets.read"]);
+
+    let dataset = Dataset {
+        name: "sales".to_owned(),
+        tenant: "acme".to_owned(),
+    };
+
+    let dataset = dataset
+        .authorize::<DatasetByName, _>(Read, work.extensions())
+        .await
+        .expect("granted");
+
+    assert_eq!(dataset.name, "sales");
+    drop(work);
+
+    let event = rx.recv().await.expect("an event was emitted");
+    assert_eq!(event.outcome, Outcome::Allowed);
+    assert_eq!(event.resource_id.as_deref(), Some("sales"));
+}
+
+/// A handle only authorizes subjects whose `Ctx` it carries; it compiles, so the bound holds.
+#[test]
+fn the_handle_only_serves_subjects_that_want_its_caller() {
+    fn accepts<C, T>()
+    where
+        C: doxa::auth::FromAuthExtensions,
+        T: doxa::auth::Subject<Ctx = C>,
+    {
+    }
+
+    accepts::<CapabilityContext, One<DatasetByName, Read>>();
+}

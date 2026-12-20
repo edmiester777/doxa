@@ -26,6 +26,7 @@ use crate::capability::{Capability, CapabilityChecker};
 use crate::cedar_core::{CedarEvaluator, TenantStoreCache};
 use crate::error::AuthError;
 use crate::extension::PolicyExtension;
+use crate::resource::ResourceEntity;
 use crate::store::SharedPolicyStore;
 
 /// Outcome of a [`PolicyRouter::check`] call.
@@ -165,6 +166,101 @@ impl<E: PolicyExtension + 'static> PolicyRouter<E> {
         })
     }
 
+    /// Check `action` against one concrete object, whose attributes resolve `resource.<attr>`.
+    #[tracing::instrument(skip_all, fields(tenant_id, action))]
+    pub async fn check_instance(
+        &self,
+        tenant_id: &str,
+        roles: &[String],
+        action: &str,
+        resource: &ResourceEntity,
+    ) -> Result<AccessDecision, AuthError> {
+        if tenant_id.is_empty() {
+            return Ok(AccessDecision::deny(
+                "no tenant context — cannot evaluate action",
+            ));
+        }
+
+        let uid = self.extension.build_resource_uid(
+            tenant_id,
+            &resource.entity_type,
+            &resource.entity_id,
+        )?;
+
+        let store = self.cache.get_or_load(&self.store, tenant_id).await?;
+        let evaluator = CedarEvaluator::new_with_resource(
+            &store,
+            tenant_id,
+            roles,
+            self.extension.as_ref(),
+            Some(resource),
+        )?;
+        let allowed = evaluator.check_action(action, uid.clone())?;
+
+        Ok(AccessDecision {
+            allowed,
+            reason: (!allowed).then(|| format!("policy denied {action} on {uid}")),
+        })
+    }
+
+    /// Check `action` against several objects over one entity set; one verdict per resource,
+    /// in order.
+    #[tracing::instrument(skip_all, fields(tenant_id, action, count = resources.len()))]
+    pub async fn check_instance_many(
+        &self,
+        tenant_id: &str,
+        roles: &[String],
+        action: &str,
+        resources: &[ResourceEntity],
+    ) -> Result<Vec<AccessDecision>, AuthError> {
+        if resources.is_empty() {
+            return Ok(Vec::new());
+        }
+        if tenant_id.is_empty() {
+            return Ok(resources
+                .iter()
+                .map(|_| AccessDecision::deny("no tenant context — cannot evaluate action"))
+                .collect());
+        }
+
+        // A bad id fails the call rather than shortening the answers.
+        let uids = resources
+            .iter()
+            .map(|resource| {
+                self.extension.build_resource_uid(
+                    tenant_id,
+                    &resource.entity_type,
+                    &resource.entity_id,
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let store = self.cache.get_or_load(&self.store, tenant_id).await?;
+        let borrowed: Vec<&ResourceEntity> = resources.iter().collect();
+        let evaluator = CedarEvaluator::new_with_resources(
+            &store,
+            tenant_id,
+            roles,
+            self.extension.as_ref(),
+            &borrowed,
+        )?;
+
+        uids.into_iter()
+            .map(|uid| {
+                let allowed = evaluator.check_action(action, uid.clone())?;
+                Ok(AccessDecision {
+                    allowed,
+                    reason: (!allowed).then(|| format!("policy denied {action} on {uid}")),
+                })
+            })
+            .collect()
+    }
+
+    /// The [`PolicyExtension`] this router evaluates through.
+    pub fn extension(&self) -> &E {
+        &self.extension
+    }
+
     /// Evaluate a single [`Capability`] against the tenant's policies.
     ///
     /// Returns `Ok(true)` only if every underlying [`CapabilityCheck`]
@@ -182,22 +278,39 @@ impl<E: PolicyExtension + 'static> PolicyRouter<E> {
         roles: &[String],
         cap: &Capability,
     ) -> Result<bool, AuthError> {
-        for check in cap.checks {
-            let resource =
-                self.extension
-                    .build_resource_uid(tenant_id, check.entity_type, check.entity_id)?;
-            let decision = self.check(tenant_id, roles, check.action, resource).await?;
-            if !decision.allowed {
-                return Ok(false);
-            }
-        }
-        Ok(true)
+        Ok(self.check_capabilities(tenant_id, roles, &[cap]).await?[0])
     }
 
-    // `check_capability` is also the core of the type-erased
-    // `CapabilityChecker` impl below — the impl just delegates so
-    // external callers carrying `Arc<dyn CapabilityChecker>` go through
-    // the same evaluator path without touching the `E` type parameter.
+    /// Each of `caps`, in order, against one evaluator.
+    pub async fn check_capabilities(
+        &self,
+        tenant_id: &str,
+        roles: &[String],
+        caps: &[&Capability],
+    ) -> Result<Vec<bool>, AuthError> {
+        if tenant_id.is_empty() {
+            return Ok(caps.iter().map(|cap| cap.checks.is_empty()).collect());
+        }
+        let store = self.cache.get_or_load(&self.store, tenant_id).await?;
+        let evaluator = CedarEvaluator::new(&store, tenant_id, roles, self.extension.as_ref())?;
+        let mut out = Vec::with_capacity(caps.len());
+        for cap in caps {
+            let mut allowed = true;
+            for check in cap.checks {
+                let resource = self.extension.build_resource_uid(
+                    tenant_id,
+                    check.entity_type,
+                    check.entity_id.resolve(tenant_id),
+                )?;
+                if !evaluator.check_action(check.action, resource)? {
+                    allowed = false;
+                    break;
+                }
+            }
+            out.push(allowed);
+        }
+        Ok(out)
+    }
 
     /// Evaluate a slice of capabilities and return a stable
     /// `name → allowed` map.
@@ -211,12 +324,9 @@ impl<E: PolicyExtension + 'static> PolicyRouter<E> {
         roles: &[String],
         caps: &[Capability],
     ) -> Result<BTreeMap<&'static str, bool>, AuthError> {
-        let mut out = BTreeMap::new();
-        for cap in caps {
-            let allowed = self.check_capability(tenant_id, roles, cap).await?;
-            out.insert(cap.name, allowed);
-        }
-        Ok(out)
+        let refs: Vec<&Capability> = caps.iter().collect();
+        let allowed = self.check_capabilities(tenant_id, roles, &refs).await?;
+        Ok(caps.iter().map(|cap| cap.name).zip(allowed).collect())
     }
 }
 
@@ -233,25 +343,68 @@ impl<E: PolicyExtension + 'static> CapabilityChecker for PolicyRouter<E> {
     ) -> Result<bool, AuthError> {
         self.check_capability(tenant_id, roles, cap).await
     }
+
+    async fn check_capabilities(
+        &self,
+        tenant_id: &str,
+        roles: &[String],
+        caps: &[&Capability],
+    ) -> Result<Vec<bool>, AuthError> {
+        PolicyRouter::check_capabilities(self, tenant_id, roles, caps).await
+    }
+
+    async fn check_instance(
+        &self,
+        tenant_id: &str,
+        roles: &[String],
+        action: &str,
+        resource: &ResourceEntity,
+    ) -> Result<bool, AuthError> {
+        // Disambiguated: the inherent method shares this name.
+        Ok(
+            PolicyRouter::check_instance(self, tenant_id, roles, action, resource)
+                .await?
+                .allowed,
+        )
+    }
+
+    /// Builds the entity set once rather than per resource.
+    async fn check_instance_many(
+        &self,
+        tenant_id: &str,
+        roles: &[String],
+        action: &str,
+        resources: &[ResourceEntity],
+    ) -> Result<Vec<bool>, AuthError> {
+        Ok(
+            PolicyRouter::check_instance_many(self, tenant_id, roles, action, resources)
+                .await?
+                .into_iter()
+                .map(|decision| decision.allowed)
+                .collect(),
+        )
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::capability::CapabilityCheck;
-    use crate::test_support::{build_failing_uid_router, build_stub_router};
+    use crate::capability::{CapabilityCheck, ResourceId};
+    use crate::test_support::{
+        build_failing_uid_router, build_stub_router, build_stub_router_with_entities,
+    };
 
     // Each router now owns its own tenant-store cache, so tests no longer
     // have to use unique tenant ids to avoid process-wide cache pollution.
 
     macro_rules! read_cap {
-        ($entity_id:literal) => {
+        ($entity_id:expr) => {
             Capability {
-                name: "models.read",
-                description: "list models",
+                name: "widgets.read",
+                description: "list widgets",
                 checks: &[CapabilityCheck {
-                    action: "read_model",
-                    entity_type: "ModelCollection",
+                    action: "read_widget",
+                    entity_type: "WidgetCollection",
                     entity_id: $entity_id,
                 }],
             }
@@ -259,13 +412,13 @@ mod tests {
     }
 
     macro_rules! write_cap {
-        ($entity_id:literal) => {
+        ($entity_id:expr) => {
             Capability {
-                name: "models.write",
-                description: "edit models",
+                name: "widgets.write",
+                description: "edit widgets",
                 checks: &[CapabilityCheck {
-                    action: "write_model",
-                    entity_type: "ModelCollection",
+                    action: "write_widget",
+                    entity_type: "WidgetCollection",
                     entity_id: $entity_id,
                 }],
             }
@@ -273,19 +426,19 @@ mod tests {
     }
 
     macro_rules! full_cap {
-        ($entity_id:literal) => {
+        ($entity_id:expr) => {
             Capability {
-                name: "models.full",
+                name: "widgets.full",
                 description: "read and write",
                 checks: &[
                     CapabilityCheck {
-                        action: "read_model",
-                        entity_type: "ModelCollection",
+                        action: "read_widget",
+                        entity_type: "WidgetCollection",
                         entity_id: $entity_id,
                     },
                     CapabilityCheck {
-                        action: "write_model",
-                        entity_type: "ModelCollection",
+                        action: "write_widget",
+                        entity_type: "WidgetCollection",
                         entity_id: $entity_id,
                     },
                 ],
@@ -298,8 +451,8 @@ mod tests {
         let policy = r#"
             permit(
                 principal in Role::"viewer",
-                action == Action::"read_model",
-                resource == ModelCollection::"router_t1"
+                action == Action::"read_widget",
+                resource == WidgetCollection::"router_t1"
             );
         "#;
         let router = build_stub_router(policy);
@@ -307,11 +460,61 @@ mod tests {
             .check_capability(
                 "router_t1",
                 &["viewer".to_string()],
-                &read_cap!("router_t1"),
+                &read_cap!(ResourceId::Literal("router_t1")),
             )
             .await
             .expect("router ok");
         assert!(allowed);
+    }
+
+    /// The stub builds UIDs from the id alone, so this matches only if `Tenant` was resolved first.
+    #[tokio::test]
+    async fn the_tenant_is_substituted_before_the_extension_sees_it() {
+        let policy = r#"
+            permit(
+                principal in Role::"viewer",
+                action == Action::"read_widget",
+                resource == WidgetCollection::"router_t7"
+            );
+        "#;
+        let router = build_stub_router(policy);
+
+        let allowed = router
+            .check_capability(
+                "router_t7",
+                &["viewer".to_string()],
+                &read_cap!(ResourceId::Tenant),
+            )
+            .await
+            .expect("router ok");
+
+        assert!(allowed);
+    }
+
+    #[tokio::test]
+    async fn a_tenant_id_follows_the_request_rather_than_the_declaration() {
+        let policy = r#"
+            permit(
+                principal in Role::"viewer",
+                action == Action::"read_widget",
+                resource == WidgetCollection::"router_t8"
+            );
+        "#;
+        let router = build_stub_router(policy);
+
+        let allowed = router
+            .check_capability(
+                "router_t9",
+                &["viewer".to_string()],
+                &read_cap!(ResourceId::Tenant),
+            )
+            .await
+            .expect("router ok");
+
+        assert!(
+            !allowed,
+            "the policy names router_t8, the request is router_t9"
+        );
     }
 
     #[tokio::test]
@@ -321,8 +524,8 @@ mod tests {
         let policy = r#"
             permit(
                 principal in Role::"viewer",
-                action == Action::"read_model",
-                resource == ModelCollection::"router_t2"
+                action == Action::"read_widget",
+                resource == WidgetCollection::"router_t2"
             );
         "#;
         let router = build_stub_router(policy);
@@ -330,7 +533,7 @@ mod tests {
             .check_capability(
                 "router_t2",
                 &["viewer".to_string()],
-                &full_cap!("router_t2"),
+                &full_cap!(ResourceId::Literal("router_t2")),
             )
             .await
             .expect("router ok");
@@ -344,7 +547,7 @@ mod tests {
             .check_capability(
                 "router_t3",
                 &["viewer".to_string()],
-                &read_cap!("router_t3"),
+                &read_cap!(ResourceId::Literal("router_t3")),
             )
             .await
             .expect("router ok");
@@ -358,7 +561,7 @@ mod tests {
             .check_capability(
                 "router_t4",
                 &["viewer".to_string()],
-                &read_cap!("router_t4"),
+                &read_cap!(ResourceId::Literal("router_t4")),
             )
             .await
             .expect_err("uid construction failure should propagate");
@@ -376,17 +579,17 @@ mod tests {
                 "router_t5",
                 &["viewer".to_string()],
                 &[
-                    read_cap!("router_t5"),
-                    write_cap!("router_t5"),
-                    full_cap!("router_t5"),
+                    read_cap!(ResourceId::Literal("router_t5")),
+                    write_cap!(ResourceId::Literal("router_t5")),
+                    full_cap!(ResourceId::Literal("router_t5")),
                 ],
             )
             .await
             .expect("router ok");
         assert_eq!(map.len(), 3);
-        assert!(map.contains_key("models.read"));
-        assert!(map.contains_key("models.write"));
-        assert!(map.contains_key("models.full"));
+        assert!(map.contains_key("widgets.read"));
+        assert!(map.contains_key("widgets.write"));
+        assert!(map.contains_key("widgets.full"));
         // Empty policy set → every capability denied.
         assert!(map.values().all(|allowed| !allowed));
     }
@@ -396,13 +599,13 @@ mod tests {
         let policy = r#"
             permit(
                 principal in Role::"viewer",
-                action == Action::"read_model",
-                resource == ModelCollection::"router_t6"
+                action == Action::"read_widget",
+                resource == WidgetCollection::"router_t6"
             );
             permit(
                 principal in Role::"editor",
-                action == Action::"write_model",
-                resource == ModelCollection::"router_t6"
+                action == Action::"write_widget",
+                resource == WidgetCollection::"router_t6"
             );
         "#;
         let router = build_stub_router(policy);
@@ -412,24 +615,30 @@ mod tests {
             .evaluate_capabilities(
                 "router_t6",
                 &["viewer".to_string()],
-                &[read_cap!("router_t6"), write_cap!("router_t6")],
+                &[
+                    read_cap!(ResourceId::Literal("router_t6")),
+                    write_cap!(ResourceId::Literal("router_t6")),
+                ],
             )
             .await
             .expect("router ok");
-        assert_eq!(viewer.get("models.read"), Some(&true));
-        assert_eq!(viewer.get("models.write"), Some(&false));
+        assert_eq!(viewer.get("widgets.read"), Some(&true));
+        assert_eq!(viewer.get("widgets.write"), Some(&false));
 
         // Editor role: only the write capability should be granted.
         let editor = router
             .evaluate_capabilities(
                 "router_t6",
                 &["editor".to_string()],
-                &[read_cap!("router_t6"), write_cap!("router_t6")],
+                &[
+                    read_cap!(ResourceId::Literal("router_t6")),
+                    write_cap!(ResourceId::Literal("router_t6")),
+                ],
             )
             .await
             .expect("router ok");
-        assert_eq!(editor.get("models.read"), Some(&false));
-        assert_eq!(editor.get("models.write"), Some(&true));
+        assert_eq!(editor.get("widgets.read"), Some(&false));
+        assert_eq!(editor.get("widgets.write"), Some(&true));
 
         // Both roles together → the multi-check capability passes
         // because every individual check is granted.
@@ -437,11 +646,11 @@ mod tests {
             .evaluate_capabilities(
                 "router_t6",
                 &["viewer".to_string(), "editor".to_string()],
-                &[full_cap!("router_t6")],
+                &[full_cap!(ResourceId::Literal("router_t6"))],
             )
             .await
             .expect("router ok");
-        assert_eq!(combined.get("models.full"), Some(&true));
+        assert_eq!(combined.get("widgets.full"), Some(&true));
     }
 
     #[tokio::test]
@@ -450,9 +659,295 @@ mod tests {
         // capability evaluation must propagate that denial unchanged.
         let router = build_stub_router("");
         let allowed = router
-            .check_capability("", &["viewer".to_string()], &read_cap!("ignored"))
+            .check_capability(
+                "",
+                &["viewer".to_string()],
+                &read_cap!(ResourceId::Literal("ignored")),
+            )
             .await
             .expect("router ok");
         assert!(!allowed);
+    }
+
+    // ── Instance-level checks ───────────────────────────────
+
+    /// Grants only when the object's own `region` attribute matches, so
+    /// the decision is unreachable without the entity in scope.
+    const REGION_POLICY: &str = r#"
+        permit(principal in Role::"viewer", action == Action::"read", resource)
+        when { resource.region == "us" };
+    "#;
+
+    fn widget(id: &str, region: &str) -> ResourceEntity {
+        let mut attrs = serde_json::Map::new();
+        attrs.insert("region".into(), serde_json::json!(region));
+        ResourceEntity::new("Widget", id).with_attrs(attrs)
+    }
+
+    #[tokio::test]
+    async fn attribute_policy_allows_when_the_instance_matches() {
+        let router = build_stub_router(REGION_POLICY);
+        let decision = router
+            .check_instance(
+                "inst_t1",
+                &["viewer".to_string()],
+                "read",
+                &widget("w-1", "us"),
+            )
+            .await
+            .expect("router ok");
+        assert!(decision.allowed, "matching attribute should grant access");
+    }
+
+    #[tokio::test]
+    async fn attribute_policy_denies_when_the_instance_differs() {
+        let router = build_stub_router(REGION_POLICY);
+        let decision = router
+            .check_instance(
+                "inst_t2",
+                &["viewer".to_string()],
+                "read",
+                &widget("w-2", "eu"),
+            )
+            .await
+            .expect("router ok");
+        assert!(!decision.allowed, "non-matching attribute should deny");
+        assert!(decision.reason.is_some(), "denials carry a reason");
+    }
+
+    #[tokio::test]
+    async fn attribute_policy_denies_without_the_entity_in_scope() {
+        // The capability path has no attributes, so the residual reads as a denial.
+        let router = build_stub_router(REGION_POLICY);
+        let uid = crate::uid::build_uid("Widget", "w-1").expect("uid");
+        let decision = router
+            .check("inst_t3", &["viewer".to_string()], "read", uid)
+            .await
+            .expect("router ok");
+        assert!(
+            !decision.allowed,
+            "an attribute clause with no entity to read must not grant",
+        );
+    }
+
+    #[tokio::test]
+    async fn instance_check_denies_on_empty_tenant() {
+        let router = build_stub_router(REGION_POLICY);
+        let decision = router
+            .check_instance("", &["viewer".to_string()], "read", &widget("w-1", "us"))
+            .await
+            .expect("router ok");
+        assert!(!decision.allowed);
+    }
+
+    #[tokio::test]
+    async fn stored_entity_for_the_same_uid_is_merged_not_duplicated() {
+        let stored = serde_json::json!({
+            "uid": {"type": "Widget", "id": "w-1"},
+            "attrs": {"region": "eu"},
+            "parents": [],
+        });
+        let router = build_stub_router_with_entities(REGION_POLICY, vec![stored]);
+
+        let decision = router
+            .check_instance(
+                "inst_t4",
+                &["viewer".to_string()],
+                "read",
+                &widget("w-1", "us"),
+            )
+            .await
+            .expect("a stored entity must not turn the check into an error");
+        assert!(
+            decision.allowed,
+            "the live attribute is authoritative over the stored one",
+        );
+    }
+
+    #[tokio::test]
+    async fn stored_parents_survive_the_merge() {
+        const TENANT_POLICY: &str = r#"
+            permit(principal in Role::"viewer", action == Action::"read", resource)
+            when { resource in Tenant::"acme" && resource.region == "us" };
+        "#;
+        let entities = vec![
+            serde_json::json!({
+                "uid": {"type": "Tenant", "id": "acme"}, "attrs": {}, "parents": [],
+            }),
+            serde_json::json!({
+                "uid": {"type": "Widget", "id": "w-1"},
+                "attrs": {},
+                "parents": [{"type": "Tenant", "id": "acme"}],
+            }),
+        ];
+        let router = build_stub_router_with_entities(TENANT_POLICY, entities);
+
+        let decision = router
+            .check_instance(
+                "acme",
+                &["viewer".to_string()],
+                "read",
+                &widget("w-1", "us"),
+            )
+            .await
+            .expect("router ok");
+        assert!(
+            decision.allowed,
+            "membership from the stored entity must still hold after the merge",
+        );
+    }
+
+    // ── Batched instance checks ─────────────────────────────
+
+    #[tokio::test]
+    async fn a_batch_decides_each_resource_on_its_own_attributes() {
+        let router = build_stub_router(REGION_POLICY);
+
+        let decisions = router
+            .check_instance_many(
+                "batch_t1",
+                &["viewer".to_string()],
+                "read",
+                &[
+                    widget("w-1", "us"),
+                    widget("w-2", "eu"),
+                    widget("w-3", "us"),
+                ],
+            )
+            .await
+            .expect("router ok");
+
+        assert_eq!(
+            decisions.iter().map(|d| d.allowed).collect::<Vec<_>>(),
+            vec![true, false, true],
+        );
+        assert!(decisions[1].reason.is_some(), "denials carry a reason");
+    }
+
+    #[tokio::test]
+    async fn a_batch_agrees_with_the_checks_it_replaces() {
+        let router = build_stub_router(REGION_POLICY);
+        let resources = [widget("w-1", "us"), widget("w-2", "eu")];
+
+        let batched = router
+            .check_instance_many("batch_t2", &["viewer".to_string()], "read", &resources)
+            .await
+            .expect("router ok");
+
+        for (resource, batched) in resources.iter().zip(batched) {
+            let singular = router
+                .check_instance("batch_t2", &["viewer".to_string()], "read", resource)
+                .await
+                .expect("router ok");
+            assert_eq!(
+                singular.allowed, batched.allowed,
+                "{} disagreed",
+                resource.entity_id,
+            );
+        }
+    }
+
+    /// One stored UID sends the whole batch down the merge path.
+    #[tokio::test]
+    async fn a_batch_containing_a_stored_uid_still_merges() {
+        let stored = serde_json::json!({
+            "uid": {"type": "Widget", "id": "w-1"},
+            "attrs": {"region": "eu"},
+            "parents": [],
+        });
+        let router = build_stub_router_with_entities(REGION_POLICY, vec![stored]);
+
+        let decisions = router
+            .check_instance_many(
+                "batch_t3",
+                &["viewer".to_string()],
+                "read",
+                &[widget("w-1", "us"), widget("w-2", "eu")],
+            )
+            .await
+            .expect("a stored entity must not turn the batch into an error");
+
+        assert_eq!(
+            decisions.iter().map(|d| d.allowed).collect::<Vec<_>>(),
+            vec![true, false],
+            "the live attribute wins for the stored UID, and its neighbour is unaffected",
+        );
+    }
+
+    #[tokio::test]
+    async fn a_batch_naming_one_resource_twice_answers_twice() {
+        let router = build_stub_router(REGION_POLICY);
+
+        let decisions = router
+            .check_instance_many(
+                "batch_t6",
+                &["viewer".to_string()],
+                "read",
+                &[widget("w-1", "us"), widget("w-1", "us")],
+            )
+            .await
+            .expect("one resource named twice is not an error");
+
+        assert_eq!(
+            decisions.iter().map(|d| d.allowed).collect::<Vec<_>>(),
+            vec![true, true],
+        );
+    }
+
+    /// Which snapshot's attributes survive is unspecified; that both slots agree is.
+    #[tokio::test]
+    async fn one_uid_gets_one_verdict_however_often_it_is_named() {
+        let router = build_stub_router(REGION_POLICY);
+
+        let decisions = router
+            .check_instance_many(
+                "batch_t7",
+                &["viewer".to_string()],
+                "read",
+                &[widget("w-1", "us"), widget("w-1", "eu")],
+            )
+            .await
+            .expect("conflicting snapshots of one row are not an error");
+
+        assert_eq!(decisions[0].allowed, decisions[1].allowed);
+    }
+
+    #[tokio::test]
+    async fn an_empty_batch_asks_nothing() {
+        let router = build_failing_uid_router();
+
+        assert!(router
+            .check_instance_many("batch_t4", &[], "read", &[])
+            .await
+            .expect("nothing to build a uid for")
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_batch_denies_on_empty_tenant() {
+        let router = build_stub_router(REGION_POLICY);
+
+        let decisions = router
+            .check_instance_many("", &["viewer".to_string()], "read", &[widget("w-1", "us")])
+            .await
+            .expect("router ok");
+
+        assert_eq!(decisions.len(), 1);
+        assert!(!decisions[0].allowed);
+    }
+
+    #[tokio::test]
+    async fn a_batch_propagates_a_uid_failure() {
+        let router = build_failing_uid_router();
+
+        assert!(router
+            .check_instance_many(
+                "batch_t5",
+                &[],
+                "read",
+                &[ResourceEntity::new("Widget", "w-1")],
+            )
+            .await
+            .is_err());
     }
 }

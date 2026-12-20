@@ -1,0 +1,29 @@
+[package]
+name = "todo-api"
+version = "0.0.0"
+edition.workspace = true
+publish = false
+
+# The routes: served off wasm, and called from the browser.
+[dependencies]
+doxa = { workspace = true, features = ["client", "garde"] }
+garde = { workspace = true, features = ["derive"] }
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+# What only the server builds.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+doxa = { workspace = true, features = ["full"] }
+async-trait = { workspace = true }
+axum = { workspace = true }
+sea-orm = { workspace = true }
+tokio = { workspace = true }
+
+[build-dependencies]
+doxa-role = { workspace = true }
+
+[features]
+embed = ["doxa/embed"]
+
+[package.metadata.doxa]
+server_only = ["src/server"]

@@ -1,0 +1,9 @@
+//! Every route, written once: the server runs its body and the browser calls it.
+
+pub mod {things};
+
+doxa::prelude!();
+
+/// Every route, behind the caller's role.
+#[doxa::service(layers = caller)]
+pub struct Api;

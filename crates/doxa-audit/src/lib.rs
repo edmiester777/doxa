@@ -15,22 +15,23 @@
 //!
 //! ```text
 //! Request flow (with AuditLayer):
-//!   AuditLayer  →  Auth middleware  →  Handler  →  auto-emit
-//!   ┌──────────┐  ┌───────────────┐  ┌──────────┐  ┌──────────┐
-//!   │ create   │  │ actor_sub     │  │ event    │  │ emit     │
-//!   │ builder  │  │ actor_roles   │  │ action   │  │ Allowed  │
-//!   │ inject   │  │ actor_attrs   │  │ resource │  │ (if not  │
-//!   │ metadata │  │ source_ip     │  │ req_body │  │  already │
-//!   └──────────┘  │ user_agent    │  └──────────┘  │  done)   │
-//!                 │ request_id    │                └──────────┘
-//!                 └───────────────┘
+//!
+//!  AuditLayer  →  Auth layer  →   Guard    →  Handler  →  AuditLayer
+//! ┌───────────┐ ┌───────────┐ ┌───────────┐ ┌─────────┐ ┌───────────┐
+//! │ create    │ │ actor_sub │ │ deposits  │ │ req_body│ │ status    │
+//! │ builder   │ │ roles     │ │ a         │ │ summary │ │ outcome   │
+//! │ source_ip │ │ attrs     │ │ Decision: │ │ (its    │ │ duration  │
+//! │ user_agent│ │ tenant_id │ │  event    │ │  own    │ │ fold the  │
+//! │ request_id│ └───────────┘ │  action   │ │  event, │ │ Decision  │
+//! │ method    │               │  resource │ │  if any)│ │ emit      │
+//! │ path      │               └───────────┘ └─────────┘ └───────────┘
+//! └───────────┘
 //! ```
 //!
-//! `actor_attrs` is a consumer-defined JSON map — the audit crate has
-//! no built-in notion of tenant, project, or any other identity
-//! dimension beyond `sub` and `roles`.
+//! A handler on the happy path writes nothing; the guard's [`decision`] fills the blanks.
 
 pub mod builder;
+pub mod decision;
 #[cfg(feature = "sea-orm")]
 pub mod entity;
 pub mod event;
@@ -42,6 +43,7 @@ pub mod migration;
 mod sea_orm_impls;
 
 pub use builder::AuditEventBuilder;
+pub use decision::Decision;
 pub use event::{AuditEvent, AuditEventType, AuditOutcome, EventType, Outcome};
 pub use layer::{AuditLayer, AuditService};
 pub use logger::AuditLogger;
@@ -70,6 +72,7 @@ mod tests {
             event_type: "data_access".to_owned(),
             action: "read".into(),
             outcome: Outcome::Allowed,
+            tenant_id: Some("acme".into()),
             actor_sub: Some("user-123".into()),
             actor_roles: Some(vec!["viewer".into()]),
             actor_attrs: serde_json::Value::Null,
@@ -91,6 +94,7 @@ mod tests {
         assert_eq!(event.event_type, "data_access");
         assert_eq!(event.action, "read");
         assert_eq!(event.outcome, Outcome::Allowed);
+        assert_eq!(event.tenant_id.as_deref(), Some("acme"));
         assert_eq!(event.actor_sub.as_deref(), Some("user-123"));
         assert_eq!(event.resource_id.as_deref(), Some("doc-42"));
         assert_eq!(event.duration_ms, Some(42));
@@ -104,6 +108,7 @@ mod tests {
             event_type: "data_access".to_owned(),
             action: "test".into(),
             outcome: Outcome::Allowed,
+            tenant_id: None,
             actor_sub: None,
             actor_roles: None,
             actor_attrs: serde_json::Value::Null,
@@ -147,6 +152,35 @@ mod tests {
             Some(&["admin".to_string(), "viewer".to_string()][..])
         );
         assert_eq!(event.outcome, Outcome::Allowed);
+    }
+
+    #[tokio::test]
+    async fn builder_set_tenant_populates_field() {
+        let (logger, mut rx) = make_logger(16);
+        let builder = AuditEventBuilder::new(logger);
+
+        builder.set_tenant(Some("acme"));
+        builder.set_event(EventType::DataAccess, "read");
+        builder.emit_allowed();
+
+        let event = rx.recv().await.expect("should receive event");
+        assert_eq!(event.tenant_id.as_deref(), Some("acme"));
+    }
+
+    #[tokio::test]
+    async fn builder_tenant_defaults_to_none() {
+        let (logger, mut rx) = make_logger(16);
+        let builder = AuditEventBuilder::new(logger);
+
+        builder.set_actor(Some("sub-abc"), &[], serde_json::Value::Null);
+        builder.set_event(EventType::DataAccess, "read");
+        builder.emit_allowed();
+
+        let event = rx.recv().await.expect("should receive event");
+        assert!(
+            event.tenant_id.is_none(),
+            "single-tenant deployments leave the column empty",
+        );
     }
 
     #[tokio::test]
@@ -216,6 +250,41 @@ mod tests {
         assert_eq!(event.source_ip.as_deref(), Some("203.0.113.50"));
         assert_eq!(event.user_agent.as_deref(), Some("test-agent/1.0"));
         assert_eq!(event.request_id.as_deref(), Some("req-abc-123"));
+    }
+
+    #[tokio::test]
+    async fn set_request_id_lands_on_the_event() {
+        let (logger, mut rx) = make_logger(16);
+        let builder = AuditEventBuilder::new(logger);
+        builder.set_request_id("op-7");
+        builder.set_event(EventType::DataAccess, "test");
+        builder.emit_allowed();
+
+        let event = rx.recv().await.expect("should receive event");
+        assert_eq!(event.request_id.as_deref(), Some("op-7"));
+    }
+
+    #[tokio::test]
+    async fn source_ip_fallback_only_fills_when_header_absent() {
+        let (logger, mut rx) = make_logger(16);
+
+        let builder = AuditEventBuilder::new(logger.clone());
+        builder.set_request_metadata(&axum::http::HeaderMap::new());
+        builder.set_source_ip_fallback("198.51.100.7:52001".parse().unwrap());
+        builder.set_event(EventType::DataAccess, "test");
+        builder.emit_allowed();
+        let event = rx.recv().await.expect("should receive event");
+        assert_eq!(event.source_ip.as_deref(), Some("198.51.100.7"));
+
+        let builder = AuditEventBuilder::new(logger);
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert("x-forwarded-for", "203.0.113.9".parse().unwrap());
+        builder.set_request_metadata(&headers);
+        builder.set_source_ip_fallback("198.51.100.7:52001".parse().unwrap());
+        builder.set_event(EventType::DataAccess, "test");
+        builder.emit_allowed();
+        let event = rx.recv().await.expect("should receive event");
+        assert_eq!(event.source_ip.as_deref(), Some("203.0.113.9"));
     }
 
     #[test]

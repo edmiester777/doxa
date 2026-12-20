@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="1.5 10 180 180" role="img" aria-label="doxa">
+  <style>
+    .ink { fill: #14121f }
+    @media (prefers-color-scheme: dark) { .ink { fill: #f4f2ff } }
+  </style>
+  <defs>
+    <linearGradient id="sun" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffc14d"/>
+      <stop offset=".5" stop-color="#ff5c8a"/>
+      <stop offset="1" stop-color="#8a3dff"/>
+    </linearGradient>
+    <mask id="slats" maskUnits="userSpaceOnUse" x="0" y="0" width="100" height="100">
+      <path d="M0 0H100V100H0Z" fill="#fff"/>
+      <path d="M0 54H100V57H0ZM0 65H100V69.5H0ZM0 76H100V82H0ZM0 88H100V94H0Z" fill="#000"/>
+    </mask>
+  </defs>
+  <g transform="translate(30 64) scale(1.14)">
+    <circle cx="50" cy="50" r="49" fill="url(#sun)" mask="url(#slats)"/>
+  </g>
+  <rect class="ink" x="128" y="22" width="24" height="156" rx="12"/>
+</svg>

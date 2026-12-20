@@ -58,6 +58,9 @@ enum MigrationEvent {
     },
     // Generic newtype payload: the component must $ref the monomorphized name.
     Wrapped(Wrap<WrappedOnly>),
+    // The same generic base nested with different arguments, which utoipa refs as bare `Wrap`.
+    DoubleA(Wrap<Wrap<WrappedOnly>>),
+    DoubleB(Wrap<Wrap<StartedPayload>>),
 }
 
 #[derive(Serialize, ToSchema)]
@@ -186,6 +189,19 @@ fn default_output_is_openapi_3_2_with_item_schema() {
         v["components"]["schemas"]["WrappedOnly"].is_object(),
         "the generic argument component must be registered so its $ref resolves"
     );
+
+    // The inner ref is rewritten to its composed name, so the two stay distinct.
+    let outer_a = &v["components"]["schemas"]["Wrap_Wrap_WrappedOnly"];
+    assert_eq!(
+        outer_a["properties"]["inner"]["$ref"], "#/components/schemas/Wrap_WrappedOnly",
+        "nested generic inner ref must be composed, not bare `Wrap`: {outer_a:#?}"
+    );
+    let outer_b = &v["components"]["schemas"]["Wrap_Wrap_StartedPayload"];
+    assert_eq!(
+        outer_b["properties"]["inner"]["$ref"], "#/components/schemas/Wrap_StartedPayload",
+        "the second monomorphization must reference its own component: {outer_b:#?}"
+    );
+    assert!(v["components"]["schemas"]["Wrap_StartedPayload"].is_object());
 }
 
 #[test]
@@ -218,7 +234,9 @@ fn sse_response_documents_event_names() {
             "finished",
             "heartbeat",
             "reticulated",
-            "wrapped"
+            "wrapped",
+            "double_a",
+            "double_b"
         ]
     );
 
@@ -262,3 +280,6 @@ fn v3_1_opt_out_keeps_schema_and_does_not_upgrade_version() {
         "x-sse-event-names must survive in 3.1 mode too: {sse:#?}",
     );
 }
+
+#[derive(Clone, doxa::State)]
+struct NoState;

@@ -2,30 +2,36 @@
 
 Ergonomic OpenAPI documentation and Scalar UI hosting for axum. Built on [utoipa](https://crates.io/crates/utoipa) + [utoipa-axum](https://crates.io/crates/utoipa-axum) with minimal handler attributes and in-memory spec serving.
 
-Most users should depend on [`doxa`](https://crates.io/crates/doxa) rather than pulling this crate directly.
+Depend on [`doxa`](https://crates.io/crates/doxa), which re-exports all of this; the macros name it.
 
 ## Usage
 
 ```rust
-use doxa_docs::{ApiDocBuilder, MountDocsExt, MountOpts, OpenApiRouter, ToSchema};
-use axum::Json;
+use axum::{extract::Path, Json};
+use doxa::{get, ApiDocBuilder, MountDocsExt, MountOpts, ToSchema};
 use serde::Serialize;
+
+#[derive(Clone, doxa::State)]
+struct NoState;
+
+#[doxa::service]
+struct Widgets;
 
 #[derive(Serialize, ToSchema)]
 struct Widget { id: u32, name: String }
 
-let (router, openapi) = OpenApiRouter::new()
-    .routes(doxa_docs::routes!(get_widget))
-    .split_for_parts();
+/// One widget, by id.
+#[get("/widgets/{id}")]
+async fn get_widget(Path(id): Path<u32>) -> Json<Widget> {
+    Json(Widget { id, name: "sprocket".into() })
+}
 
-let docs = ApiDocBuilder::new()
-    .title("Widgets API")
-    .version("0.1.0")
-    .merge(openapi)
-    .build();
-
-let app = router.mount_docs(docs, MountOpts::default());
-// Scalar UI at /docs, JSON spec at /openapi.json
+fn app() -> axum::Router {
+    // Every route mounts itself: no route list to keep in sync.
+    let (router, api) = doxa::app(&NoState).split_for_parts();
+    let docs = ApiDocBuilder::new().title("Widgets").version("0.1.0").merge(api).build();
+    router.mount_docs(docs, MountOpts::default()) // Scalar at /docs, the spec at /openapi.json
+}
 ```
 
 ## Key types

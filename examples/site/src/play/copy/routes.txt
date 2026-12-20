@@ -1,0 +1,15 @@
+//! {Thing}: the type and its routes, written once.
+
+doxa::prelude!();
+
+{api}
+
+route_key!(pub {Thing}Key { {key} });
+
+/// What needs permission.
+#[derive(Debug, Clone, Copy, Actions)]
+#[actions(resource = "{Thing}", prefix = "{things}")]
+pub enum {Thing}Action {
+    #[action(verb = post)]
+    Add,
+}

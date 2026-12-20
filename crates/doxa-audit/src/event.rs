@@ -59,8 +59,9 @@ pub enum EventType {
     AuthFailure,
 }
 
-impl AuditEventType for EventType {
-    fn as_str(&self) -> &str {
+impl EventType {
+    /// The persisted string as `'static`, which `as_str` on a temporary can't return.
+    pub const fn as_static(&self) -> &'static str {
         match self {
             Self::DataAccess => "data_access",
             Self::AdminCreate => "admin_create",
@@ -68,6 +69,12 @@ impl AuditEventType for EventType {
             Self::AdminDelete => "admin_delete",
             Self::AuthFailure => "auth_failure",
         }
+    }
+}
+
+impl AuditEventType for EventType {
+    fn as_str(&self) -> &str {
+        self.as_static()
     }
 }
 
@@ -84,6 +91,8 @@ pub enum Outcome {
     Allowed,
     Denied,
     Error,
+    /// A dry run asking whether the caller could; nothing was done.
+    Probe,
 }
 
 impl fmt::Display for Outcome {
@@ -99,6 +108,7 @@ impl std::str::FromStr for Outcome {
             "allowed" => Ok(Self::Allowed),
             "denied" => Ok(Self::Denied),
             "error" => Ok(Self::Error),
+            "probe" => Ok(Self::Probe),
             other => Err(format!("unknown outcome: {other}")),
         }
     }
@@ -110,22 +120,13 @@ impl Outcome {
             Self::Allowed => "allowed",
             Self::Denied => "denied",
             Self::Error => "error",
+            Self::Probe => "probe",
         }
     }
 }
 
-/// Trait for types that carry an audit outcome.
-///
-/// Implement this on error types so the [`AuditLayer`](crate::AuditLayer) can
-/// read the outcome from response extensions without status-code heuristics.
-///
-/// `#[derive(ApiError)]` generates this impl automatically when the `audit`
-/// feature is enabled on `doxa-macros`. Each variant's outcome is declared
-/// via `#[api(outcome = "denied")]` — when omitted, the variant must still
-/// be handled by a manual `impl` or the layer falls back to
-/// [`Outcome::Allowed`].
-///
-/// # Example
+/// An error's audit outcome, read by [`AuditLayer`](crate::AuditLayer) from the response.
+/// `#[derive(ApiError)]` implements it from `#[api(outcome = "…")]`, defaulting to `Error`.
 ///
 /// ```
 /// use doxa_audit::{AuditOutcome, Outcome};
@@ -152,13 +153,6 @@ pub trait AuditOutcome {
 }
 
 /// A fully-populated audit event ready for persistence.
-///
-/// Actor fields are intentionally limited to `sub`, `roles`, and an
-/// opaque `attrs` JSON map — the audit library has no opinion on how
-/// consumers model tenancy, project scoping, or any other identity
-/// dimension. Deployments that want to query audit events by tenant
-/// store the tenant id inside `actor_attrs` and use a JSON operator
-/// at query time.
 #[derive(Debug, Clone)]
 pub struct AuditEvent {
     /// String representation of the event type (e.g. `"data_access"`).
@@ -166,12 +160,11 @@ pub struct AuditEvent {
     pub event_type: String,
     pub action: String,
     pub outcome: Outcome,
+    /// `None` when single-tenant, or recorded before a principal was resolved.
+    pub tenant_id: Option<String>,
     pub actor_sub: Option<String>,
     pub actor_roles: Option<Vec<String>>,
-    /// Consumer-defined JSON map carrying any additional identity
-    /// attributes (tenant id, project id, department, …). Opaque to
-    /// the library — persisted verbatim into the `actor_attrs` JSONB
-    /// column.
+    /// Consumer-defined identity attributes, persisted verbatim.
     pub actor_attrs: serde_json::Value,
     pub resource_type: Option<String>,
     pub resource_id: Option<String>,

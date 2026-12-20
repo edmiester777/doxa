@@ -45,10 +45,12 @@ pub trait Claims: Clone + Send + Sync + 'static {
 
     /// Policy partition key. The library forwards this into
     /// [`Policy::resolve`](doxa_policy::Policy::resolve) as the
-    /// `scope` parameter. Deployments that evaluate one global policy set
-    /// should return `None`; multi-tenant deployments return whichever
-    /// field represents the tenancy boundary (tenant id, organization id,
+    /// `scope` parameter. Multi-tenant deployments return whichever field
+    /// represents the tenancy boundary (tenant id, organization id,
     /// workspace id, …).
+    ///
+    /// `None` refuses every guard but a super admin's; a single-tenant or dev deployment returns a constant
+    /// such as `Some("default")`.
     fn scope(&self) -> Option<&str> {
         None
     }

@@ -1,0 +1,65 @@
+:root {
+  --accent: #6d4aff;
+  font-family: system-ui, sans-serif;
+  color-scheme: light dark;
+}
+
+main {
+  max-width: 26rem;
+  margin: 4rem auto;
+  padding: 0 1rem;
+}
+
+form,
+footer {
+  display: flex;
+  gap: 0.5rem;
+}
+
+form input {
+  flex: 1;
+  padding: 0.6rem 0.8rem;
+  border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+  border-radius: 8px;
+  font: inherit;
+}
+
+button {
+  padding: 0.6rem 1rem;
+  border: 0;
+  border-radius: 8px;
+  background: var(--accent);
+  color: #fff;
+  font: inherit;
+  cursor: pointer;
+}
+
+button.quiet {
+  background: none;
+  color: inherit;
+  opacity: 0.7;
+}
+
+ul {
+  padding: 0;
+  list-style: none;
+}
+
+li {
+  border-bottom: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+}
+
+li label {
+  display: flex;
+  gap: 0.7rem;
+  padding: 0.7rem 0;
+}
+
+li.done {
+  text-decoration: line-through;
+  opacity: 0.5;
+}
+
+.error {
+  color: #d33;
+}

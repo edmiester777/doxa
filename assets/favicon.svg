@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="doxa">
+  <defs>
+    <linearGradient id="sun" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffc14d"/>
+      <stop offset=".5" stop-color="#ff5c8a"/>
+      <stop offset="1" stop-color="#8a3dff"/>
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" rx="58" fill="#1a1530"/>
+  <g transform="translate(128 128) scale(1.3) translate(-91.5 -100)">
+    <circle cx="87" cy="121" r="56" fill="url(#sun)"/>
+    <rect x="128" y="22" width="24" height="156" rx="12" fill="#f4f2ff"/>
+  </g>
+</svg>

@@ -38,25 +38,70 @@ pub mod config;
 pub mod context;
 pub mod provider;
 
+#[cfg(all(feature = "axum", feature = "catalog"))]
+mod capabilities;
 #[cfg(feature = "axum")]
 pub mod extractors;
+#[cfg(feature = "axum")]
+pub mod granted;
 #[cfg(feature = "axum")]
 pub mod layer;
 #[cfg(feature = "axum")]
 pub mod middleware;
+/// Requires `audit`, since its guarantee is that every verdict is recorded.
+#[cfg(all(feature = "axum", feature = "audit"))]
+pub mod off_request;
 #[cfg(feature = "axum")]
 pub mod openapi;
+#[cfg(feature = "axum")]
+pub(crate) mod record;
+
+/// For `#[derive(Actions)]`'s registration, so the declaring crate needn't depend on `inventory`.
+#[cfg(feature = "catalog")]
+#[doc(hidden)]
+pub use inventory;
+
+/// Without `catalog`, the derive's registration expands to nothing.
+#[cfg(not(feature = "catalog"))]
+#[doc(hidden)]
+pub mod inventory {
+    #[doc(hidden)]
+    pub use crate::__doxa_action_submit as submit;
+}
+
+#[cfg(not(feature = "catalog"))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __doxa_action_submit {
+    ($($tt:tt)*) => {};
+}
+
+#[doc(hidden)]
+pub use doxa_wire as __wire;
 
 pub use claims::{Claims, OidcClaims};
 pub use config::{AuthProviderConfig, ClaimMapping, ResolverConfig, ValidatorConfig};
-pub use context::{AuthContext, CapabilityContext};
-pub use provider::{ClaimResolver, MinimalClaims, OidcClaimConfig, TokenValidator};
+pub use context::{AuthContext, CapabilityContext, SuperAdmin, TenantAdmin};
+pub use doxa_policy::AuthError;
+pub use provider::{ClaimResolver, MinimalClaims, TokenValidator};
 
 #[cfg(feature = "axum")]
-pub use extractors::{Auth, BearerScheme, Require, SchemeName};
+pub use extractors::{Auth, BearerScheme, Require, SchemeName, Tenant};
+#[cfg(all(feature = "axum", feature = "catalog"))]
+pub use granted::actions;
+#[cfg(feature = "axum")]
+pub use granted::{
+    authorize, distinct, key_names, names_within, resolved_params, verb, Action, ActionTable,
+    AssetFor, AuthorizeLoaded, AuthorizeLoadedAll, AuthorizeScope, Cap, DeclaredAction,
+    DefaultSite, Denial, FromAuthExtensions, FromState, GrantProfile, GrantSite, Granted, Granting,
+    KeyError, KeyIn, KeySegment, ListRule, LoaderSource, Many, NoState, One, Refusal, RouteKey,
+    RowRule, Scoped, Scoping, Subject, SubjectForm,
+};
 #[cfg(feature = "axum")]
 pub use layer::{AuthLayer, AuthService};
 #[cfg(feature = "axum")]
 pub use middleware::AuthState;
+#[cfg(all(feature = "axum", feature = "audit"))]
+pub use off_request::OffRequest;
 #[cfg(feature = "axum")]
-pub use openapi::{auth_contribution, BearerAuthorization};
+pub use openapi::{auth_contribution, AuthDocs};

@@ -1,0 +1,73 @@
+//! What only the server compiles: the store, and who may do what.
+
+use std::sync::{Arc, Mutex};
+
+use axum::extract::Request;
+use axum::middleware::{from_fn, Next};
+use doxa::auth::CapabilityContext;
+use doxa::policy::{AuthError, Capability, CapabilityChecker, ResourceEntity};
+use doxa::{ApiDocBuilder, MountDocsExt, MountOpts, Routes};
+
+use crate::{things}::{Thing};
+
+/// Everyone added so far, kept in memory.
+#[derive(Clone, Default, doxa::State)]
+pub struct Store(Arc<Mutex<Vec<{Thing}>>>);
+
+impl Store {
+    pub fn all(&self) -> Vec<{Thing}> {
+        self.0.lock().unwrap().clone()
+    }
+
+    pub fn add(&self, new: {Thing}) -> {Thing} {
+        self.0.lock().unwrap().push(new.clone());
+        new
+    }
+}
+
+/// An `editor` may do anything, and everyone else may only look.
+struct Roles;
+
+#[async_trait::async_trait]
+impl CapabilityChecker for Roles {
+    async fn check(&self, _: &str, roles: &[String], _: &Capability) -> Result<bool, AuthError> {
+        Ok(roles.iter().any(|r| r == "editor"))
+    }
+
+    async fn check_instance(
+        &self,
+        _: &str,
+        roles: &[String],
+        _: &str,
+        _: &ResourceEntity,
+    ) -> Result<bool, AuthError> {
+        Ok(roles.iter().any(|r| r == "editor"))
+    }
+}
+
+/// The caller's role, from `ROLE` until you add a real sign-in.
+#[doxa::layers]
+pub fn caller(routes: Routes, _: &Store) -> Routes {
+    routes.layer(from_fn(|mut req: Request, next: Next| async move {
+        let role = std::env::var("ROLE").unwrap_or_else(|_| "editor".into());
+        req.extensions_mut().insert(CapabilityContext {
+            tenant_id: Some("hello".into()),
+            roles: vec![role],
+        });
+        let checker: Arc<dyn CapabilityChecker> = Arc::new(Roles);
+        req.extensions_mut().insert(checker);
+        next.run(req).await
+    }))
+}
+
+/// Every route, with its API reference at `/docs`.
+pub fn app() -> axum::Router {
+    let (router, api) = doxa::app(&Store::default()).split_for_parts();
+    let docs = ApiDocBuilder::new()
+        .title("hello")
+        .version(env!("CARGO_PKG_VERSION"))
+        .bearer_security("bearer")
+        .merge(api)
+        .build();
+    router.mount_docs(docs, MountOpts::default())
+}

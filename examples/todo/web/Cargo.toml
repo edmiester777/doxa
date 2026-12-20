@@ -1,0 +1,25 @@
+[package]
+name = "todo-web"
+version = "0.0.0"
+edition.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+todo-api = { path = "../api" }
+doxa = { workspace = true, features = ["ui", "forms"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+
+[dev-dependencies]
+doxa = { workspace = true, features = ["ui", "forms", "client-router"] }
+tokio = { workspace = true }
+
+[package.metadata.doxa]
+role = "client"
+server = "todo-api"
+css = ["style/app.css"]
+public = "../../../assets"

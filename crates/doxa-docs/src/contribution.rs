@@ -11,7 +11,7 @@
 //! calling [`apply_contribution`] explicitly.
 
 use utoipa::openapi::content::Content;
-use utoipa::openapi::path::Operation;
+use utoipa::openapi::path::{Operation, ParameterIn};
 use utoipa::openapi::response::{Response, ResponseBuilder};
 use utoipa::openapi::security::SecurityRequirement;
 use utoipa::openapi::{Ref, RefOr};
@@ -29,6 +29,10 @@ pub struct LayerContribution {
     pub(crate) tags: Vec<String>,
     pub(crate) badges: Vec<BadgeContribution>,
 }
+
+/// Extractor-side alias for [`LayerContribution`] — same shape, applied
+/// to one operation rather than every route a layer covers.
+pub type OperationContribution = LayerContribution;
 
 /// One badge entry the layer attaches to every operation it covers.
 /// Surfaces in doc UIs that render the `x-badges` vendor extension
@@ -111,11 +115,8 @@ impl ResponseContribution {
     }
 }
 
-/// One security requirement entry the layer enforces. References a
-/// scheme that has been registered with
-/// [`crate::ApiDocBuilder::bearer_security`] or
-/// [`crate::ApiDocBuilder::security_scheme`] — a dangling reference
-/// produces an invalid spec, so make sure the scheme name matches.
+/// One security requirement the layer enforces, naming a registered scheme; an
+/// unregistered name fails the build.
 #[derive(Clone, Debug)]
 pub struct SecurityContribution {
     /// Name of the security scheme as registered on the
@@ -217,8 +218,8 @@ impl LayerContribution {
 ///
 /// ```rust,ignore
 /// use doxa::{
-///     DocumentedLayer, HeaderParam, LayerContribution,
-///     ResponseContribution, SecurityContribution,
+///     DocumentedLayer, LayerContribution, ResponseContribution,
+///     SecurityContribution,
 /// };
 ///
 /// pub struct MyAuthLayer { /* … */ }
@@ -230,12 +231,14 @@ impl LayerContribution {
 /// impl DocumentedLayer for MyAuthLayer {
 ///     fn contribution(&self) -> LayerContribution {
 ///         LayerContribution::new()
-///             .with_header(HeaderParam::required("Authorization"))
 ///             .with_response(ResponseContribution::unauthorized())
 ///             .with_security(SecurityContribution::new("bearer"))
 ///     }
 /// }
 /// ```
+///
+/// A credential is a [`SecurityContribution`], never a [`crate::HeaderParam`]:
+/// [`crate::ApiDocBuilder::try_build`] refuses an `Authorization` header parameter.
 pub trait DocumentedLayer {
     /// Return the OpenAPI contribution this layer adds to every
     /// operation it covers. Called once at router-build time, on
@@ -476,6 +479,56 @@ pub(crate) fn path_item_operations(
     .flatten()
 }
 
+/// The [`Operation`]s on a [`utoipa::openapi::PathItem`], each with its method name.
+fn path_item_operations_named(
+    path_item: &utoipa::openapi::path::PathItem,
+) -> impl Iterator<Item = (&'static str, &Operation)> {
+    [
+        ("GET", path_item.get.as_ref()),
+        ("PUT", path_item.put.as_ref()),
+        ("POST", path_item.post.as_ref()),
+        ("DELETE", path_item.delete.as_ref()),
+        ("OPTIONS", path_item.options.as_ref()),
+        ("HEAD", path_item.head.as_ref()),
+        ("PATCH", path_item.patch.as_ref()),
+        ("TRACE", path_item.trace.as_ref()),
+    ]
+    .into_iter()
+    .filter_map(|(method, op)| op.map(|op| (method, op)))
+}
+
+/// Header parameters OAS 3.x says SHALL be ignored, since a keyword already describes them.
+pub(crate) const RESERVED_HEADER_PARAMS: [&str; 3] = ["Authorization", "Accept", "Content-Type"];
+
+/// `METHOD /path` of each operation declaring a reserved header, by name, case-insensitively.
+pub(crate) fn reserved_header_parameters(
+    doc: &utoipa::openapi::OpenApi,
+) -> std::collections::BTreeMap<String, Vec<String>> {
+    let mut found: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+
+    for (path, path_item) in &doc.paths.paths {
+        for (method, op) in path_item_operations_named(path_item) {
+            for param in op.parameters.iter().flatten() {
+                if !matches!(param.parameter_in, ParameterIn::Header) {
+                    continue;
+                }
+                let Some(reserved) = RESERVED_HEADER_PARAMS
+                    .iter()
+                    .find(|name| param.name.eq_ignore_ascii_case(name))
+                else {
+                    continue;
+                };
+                found
+                    .entry((*reserved).to_string())
+                    .or_default()
+                    .push(format!("{method} {path}"));
+            }
+        }
+    }
+
+    found
+}
+
 /// Iterate the eight HTTP-method [`Operation`] slots on a
 /// [`utoipa::openapi::PathItem`]. utoipa models each verb as a
 /// distinct `Option<Operation>` field rather than a map, so we
@@ -497,6 +550,152 @@ pub(crate) fn path_item_operations_mut(
     .flatten()
 }
 
+/// Every security scheme the document's operations reference.
+pub(crate) fn referenced_schemes(
+    doc: &utoipa::openapi::OpenApi,
+) -> std::collections::BTreeSet<String> {
+    let mut names = std::collections::BTreeSet::new();
+
+    for path_item in doc.paths.paths.values() {
+        for op in path_item_operations(path_item) {
+            let Some(security) = op.security.as_ref() else {
+                continue;
+            };
+            for requirement in security {
+                // `SecurityRequirement`'s map is private, so it round-trips through JSON.
+                let Ok(value) = serde_json::to_value(requirement) else {
+                    continue;
+                };
+                let Ok(map) = serde_json::from_value::<
+                    std::collections::BTreeMap<String, Vec<String>>,
+                >(value) else {
+                    continue;
+                };
+                names.extend(map.into_keys());
+            }
+        }
+    }
+
+    names
+}
+
+/// Declares every scope stamped onto an operation in its OAuth2 scheme, since guards
+/// compose scope strings per call site and the consumer's vocabulary cannot list them.
+pub(crate) fn declare_stamped_scopes(doc: &mut utoipa::openapi::OpenApi) {
+    use std::collections::BTreeMap;
+    use utoipa::openapi::security::{Flow, Scopes, SecurityScheme};
+
+    // scheme -> scope -> description; `None` when two operations label it differently.
+    let mut stamped: BTreeMap<String, BTreeMap<String, Option<String>>> = BTreeMap::new();
+
+    for path_item in doc.paths.paths.values() {
+        for op in path_item_operations(path_item) {
+            let Some(security) = op.security.as_ref() else {
+                continue;
+            };
+
+            let mut pairs: Vec<(String, String)> = Vec::new();
+            for requirement in security {
+                let Ok(value) = serde_json::to_value(requirement) else {
+                    continue;
+                };
+                let Ok(map) = serde_json::from_value::<BTreeMap<String, Vec<String>>>(value) else {
+                    continue;
+                };
+                for (scheme, scopes) in map {
+                    for scope in scopes {
+                        pairs.push((scheme.clone(), scope));
+                    }
+                }
+            }
+
+            // `security` and `x-required-permissions` dedupe on different keys, so they
+            // only line up when the operation stamped exactly one of each.
+            let displays = op
+                .extensions
+                .as_ref()
+                .and_then(|ext| serde_json::to_value(ext).ok())
+                .map(|ext| extract_extension_array(Some(&ext), "x-required-permissions"))
+                .unwrap_or_default();
+            let display = match (pairs.as_slice(), displays.as_slice()) {
+                ([_], [only]) => only.as_str().map(str::to_owned),
+                _ => None,
+            };
+
+            for (scheme, scope) in pairs {
+                match stamped.entry(scheme).or_default().entry(scope) {
+                    std::collections::btree_map::Entry::Vacant(slot) => {
+                        slot.insert(display.clone());
+                    }
+                    std::collections::btree_map::Entry::Occupied(mut slot) => {
+                        // Path order decides nothing: a scope described
+                        // two ways has no single right label.
+                        if *slot.get() != display {
+                            slot.insert(None);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if stamped.is_empty() {
+        return;
+    }
+    let Some(components) = doc.components.as_mut() else {
+        return;
+    };
+
+    for (name, scheme) in components.security_schemes.iter_mut() {
+        let Some(wanted) = stamped.get(name) else {
+            continue;
+        };
+        let SecurityScheme::OAuth2(oauth2) = scheme else {
+            continue;
+        };
+
+        for flow in oauth2.flows.values_mut() {
+            let scopes = match flow {
+                Flow::Implicit(f) => &mut f.scopes,
+                Flow::Password(f) => &mut f.scopes,
+                Flow::ClientCredentials(f) => &mut f.scopes,
+                Flow::AuthorizationCode(f) => &mut f.scopes,
+            };
+
+            // A declaration the consumer wrote wins over the description
+            // doxa would compose — doxa fills gaps, it does not restate.
+            let mut merged = declared_scopes(scopes);
+            for (scope, description) in wanted {
+                merged
+                    .entry(scope.clone())
+                    .or_insert_with(|| description.clone().unwrap_or_else(|| scope.clone()));
+            }
+
+            *scopes = Scopes::from_iter(merged);
+        }
+    }
+}
+
+/// [`Scopes`](utoipa::openapi::security::Scopes) as a map, through serde since its map is
+/// private; accepts both `{"scopes": {…}}` and a bare map.
+fn declared_scopes(
+    scopes: &utoipa::openapi::security::Scopes,
+) -> std::collections::BTreeMap<String, String> {
+    use std::collections::BTreeMap;
+
+    let Ok(value) = serde_json::to_value(scopes) else {
+        return BTreeMap::new();
+    };
+
+    if let Some(inner) = value.get("scopes") {
+        if let Ok(map) = serde_json::from_value::<BTreeMap<String, String>>(inner.clone()) {
+            return map;
+        }
+    }
+
+    serde_json::from_value(value).unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -513,7 +712,7 @@ mod tests {
     fn apply_contribution_adds_headers_responses_security_tags_to_operation() {
         let mut op = empty_op();
         let c = LayerContribution::new()
-            .with_header(HeaderParam::required("Authorization"))
+            .with_header(HeaderParam::required("X-Request-Id"))
             .with_response(ResponseContribution::unauthorized())
             .with_security(SecurityContribution::new("bearer"))
             .with_tag("auth");
@@ -521,7 +720,7 @@ mod tests {
         apply_contribution_to_operation(&mut op, &c);
 
         let params = op.parameters.expect("parameters set");
-        assert!(params.iter().any(|p| p.name == "Authorization"));
+        assert!(params.iter().any(|p| p.name == "X-Request-Id"));
         assert!(op.responses.responses.contains_key("401"));
         let security = op.security.expect("security set");
         assert_eq!(security.len(), 1);

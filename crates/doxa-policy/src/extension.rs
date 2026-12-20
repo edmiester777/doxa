@@ -127,7 +127,7 @@ pub trait PolicyExtension: Send + Sync {
     /// Called once per policy in Cedar's `nontrivial_residuals()` set.
     /// `condition_body` is the JSON EST body from the policy's `when` clause
     /// after partial evaluation. Consumers translate this to their own
-    /// predicate type or ignore it.
+    /// predicate type or ignore it. Only `permit`s reach here; a residual `forbid` refuses first.
     ///
     /// Returns `Err` if the residual contains expressions the consumer
     /// cannot handle (fail-safe denial).
@@ -186,9 +186,6 @@ pub trait PolicyExtension: Send + Sync {
     /// Build a deny-all session output (empty allowlists, no grants).
     fn deny_all(&self) -> Self::SessionOutput;
 
-    /// Build an unrestricted admin session output.
-    fn admin_session(&self) -> Result<Self::SessionOutput, AuthError>;
-
     /// Cedar entity type used for the synthetic per-request principal.
     ///
     /// The Cedar evaluator constructs a synthetic principal entity on each
@@ -223,18 +220,22 @@ pub trait PolicyExtension: Send + Sync {
         "_session"
     }
 
-    /// Whether the given role name should short-circuit Cedar evaluation
-    /// and produce an admin session via [`admin_session`](Self::admin_session).
-    ///
-    /// The Cedar policy implementation calls this for each role on the
-    /// principal; if any match, evaluation is skipped and
-    /// `admin_session()` is returned directly.
-    ///
-    /// Default: exact match on `"admin"`. Override to recognize role
-    /// conventions like `"system:admin"`, `"ROLE_ADMIN"`, or SCIM group
-    /// names, or to disable the fast path entirely by always returning
-    /// `false`.
-    fn is_admin_role(&self, role: &str) -> bool {
-        role == "admin"
+    // ---- What the assembled session already knows (read by `SessionChecker`) ----
+
+    /// Whether an assembled session bypasses policy checks. Default: `false`. It never widens a
+    /// listing or lifts tenant confinement; only the app's `SuperAdmin` marker does.
+    fn session_is_admin(&self, _session: &Self::SessionOutput) -> bool {
+        false
+    }
+
+    /// The verdict [`assemble_session`](Self::assemble_session) already recorded for this pair;
+    /// `Some` skips Cedar and must agree with it. Default: `None`.
+    fn decide_from_session(
+        &self,
+        _session: &Self::SessionOutput,
+        _action: &str,
+        _resource: &crate::ResourceEntity,
+    ) -> Option<bool> {
+        None
     }
 }

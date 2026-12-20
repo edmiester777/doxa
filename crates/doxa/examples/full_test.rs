@@ -20,13 +20,13 @@ use axum::Extension;
 use axum::Json;
 use serde::{Deserialize, Serialize};
 
-use doxa::audit::{AuditEventBuilder, AuditLayer, EventType};
-use doxa::auth::{Auth, AuthLayer, AuthState, Claims, Require};
-use doxa::policy::{Capability, CapabilityCheck, CapabilityChecker, Capable};
+use doxa::audit::{AuditEventBuilder, AuditLayer, AuditLogger, EventType};
+use doxa::auth::{Auth, AuthDocs, AuthLayer, AuthState, Claims, Require};
+use doxa::policy::{Capability, CapabilityChecker, ResourceEntity};
 use doxa::protected::ProtectedString;
 use doxa::{
-    get, post, routes, ApiDocBuilder, ApiError, MountDocsExt, MountOpts, OpenApiRouter,
-    OpenApiRouterExt, SseEvent, SseStream, ToSchema,
+    capability, get, post, ApiDocBuilder, ApiError, MountDocsExt, MountOpts, Routes, SseEvent,
+    SseStream, ToSchema,
 };
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -86,7 +86,6 @@ enum WidgetError {
 // Server-Sent Events
 // ═══════════════════════════════════════════════════════════════════════
 
-#[allow(dead_code)]
 // `SseEvent` owns the `ToSchema` impl, so the enum drops the `ToSchema` derive.
 #[derive(Serialize, SseEvent)]
 #[serde(tag = "event", content = "data", rename_all = "snake_case")]
@@ -153,6 +152,7 @@ impl doxa::auth::ClaimResolver<MyClaims> for StubResolver {
         &self,
         _token: &str,
         _minimal: &doxa::auth::MinimalClaims,
+        _request: &axum::http::request::Parts,
     ) -> Result<MyClaims, doxa::policy::AuthError> {
         Ok(MyClaims {
             sub: "user-1".into(),
@@ -180,35 +180,19 @@ impl doxa::policy::Policy<()> for StubPolicy {
 // Capabilities (Cedar-style permissions)
 // ═══════════════════════════════════════════════════════════════════════
 
-pub const WIDGETS_READ: Capability = Capability {
-    name: "widgets.read",
-    description: "Read widget data",
-    checks: &[CapabilityCheck {
-        action: "read",
-        entity_type: "Widget",
-        entity_id: "collection",
-    }],
-};
-
-pub const WIDGETS_WRITE: Capability = Capability {
-    name: "widgets.write",
-    description: "Create and modify widgets",
-    checks: &[CapabilityCheck {
-        action: "write",
-        entity_type: "Widget",
-        entity_id: "collection",
-    }],
-};
-
+#[capability(
+    name = "widgets.read",
+    description = "Read widget data",
+    checks(action = "read", entity_type = "Widget", entity_id = "collection")
+)]
 struct WidgetsRead;
-impl Capable for WidgetsRead {
-    const CAPABILITY: &'static Capability = &WIDGETS_READ;
-}
 
+#[capability(
+    name = "widgets.write",
+    description = "Create and modify widgets",
+    checks(action = "write", entity_type = "Widget", entity_id = "collection")
+)]
 struct WidgetsWrite;
-impl Capable for WidgetsWrite {
-    const CAPABILITY: &'static Capability = &WIDGETS_WRITE;
-}
 
 /// Stub capability checker — allows everything.
 struct AllowAll;
@@ -220,6 +204,16 @@ impl CapabilityChecker for AllowAll {
         _tenant_id: &str,
         _roles: &[String],
         _cap: &Capability,
+    ) -> Result<bool, doxa::policy::AuthError> {
+        Ok(true)
+    }
+
+    async fn check_instance(
+        &self,
+        _tenant_id: &str,
+        _roles: &[String],
+        _action: &str,
+        _resource: &ResourceEntity,
     ) -> Result<bool, doxa::policy::AuthError> {
         Ok(true)
     }
@@ -246,11 +240,21 @@ impl doxa::audit::AuditEventType for BillingEvent {
 // Handlers
 // ═══════════════════════════════════════════════════════════════════════
 
-/// Public health check — no auth, no audit.
-#[get("/health", tag = "Ops")]
-async fn healthcheck() -> &'static str {
-    "ok"
+mod ops {
+    /// Public routes: no auth, no audit.
+    #[doxa::service]
+    pub struct Ops;
+
+    /// Public health check.
+    #[doxa::get("/health", tag = "Ops")]
+    async fn healthcheck() -> &'static str {
+        "ok"
+    }
 }
+
+/// Every other route in this file, behind [`protected`].
+#[doxa::service(layers = protected)]
+struct Widgets;
 
 /// List all widgets for the authenticated tenant.
 /// `Require<WidgetsRead>` enforces the capability at runtime and
@@ -261,7 +265,7 @@ async fn list_widgets(
     Auth(ctx): Auth<(), MyClaims>,
     Extension(audit): Extension<AuditEventBuilder>,
 ) -> Json<Vec<Widget>> {
-    let tenant = ctx.company_id();
+    let tenant = ctx.tenant_id().unwrap_or("default");
     audit.set_event(EventType::DataAccess, "list");
     audit.set_resource("widget", "collection");
     // AuditLayer auto-emits with Outcome::Allowed after the response
@@ -281,7 +285,7 @@ async fn get_widget(
     Extension(audit): Extension<AuditEventBuilder>,
 ) -> Result<Json<Widget>, WidgetError> {
     audit.set_event(EventType::DataAccess, "read");
-    audit.set_resource("widget", &id.to_string());
+    audit.set_resource("widget", id.to_string());
 
     if id == 0 {
         // Error path — emit explicitly so the outcome is Denied
@@ -294,7 +298,7 @@ async fn get_widget(
     Ok(Json(Widget {
         id,
         name: "gadget".into(),
-        tenant: ctx.company_id().into(),
+        tenant: ctx.tenant_id().unwrap_or("default").into(),
     }))
 }
 
@@ -324,18 +328,16 @@ async fn create_widget(
 }
 
 /// Stream progress updates for a widget operation.
-/// (Not mounted on the router — demonstrates the SseStream type.)
-#[allow(dead_code)]
 #[get("/widgets/{id}/progress", tag = "Widgets")]
 async fn widget_progress(
     Path(id): Path<u32>,
 ) -> SseStream<WidgetProgress, impl futures_core::Stream<Item = Result<WidgetProgress, Infallible>>>
 {
-    SseStream::new(async_stream::stream! {
+    SseStream::new(Box::pin(async_stream::stream! {
         yield Ok(WidgetProgress::Started { widget_id: id });
         yield Ok(WidgetProgress::Processing { percent: 50 });
         yield Ok(WidgetProgress::Completed { widget_id: id });
-    })
+    }))
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -365,6 +367,22 @@ async fn tag_mutations(
 // App assembly
 // ═══════════════════════════════════════════════════════════════════════
 
+/// What the layers read.
+#[derive(Clone, doxa::State)]
+struct AppState {
+    auth: Arc<AuthState<(), MyClaims>>,
+    audit: AuditLogger,
+}
+
+/// Auth, audit and capability checks, the last layer added running first.
+#[doxa::layers(docs = [AuthDocs])]
+fn protected(routes: Routes, state: &AppState) -> Routes {
+    routes
+        .layer(axum::middleware::from_fn(tag_mutations))
+        .layer(AuthLayer::new(state.auth.clone()).with_capability_checker(Arc::new(AllowAll)))
+        .layer(AuditLayer::new(state.audit.clone()))
+}
+
 #[tokio::main]
 async fn main() {
     // ── Secrets ────────────────────────────────────────────────
@@ -377,7 +395,7 @@ async fn main() {
     // In production: spawn_audit_writer(db, 4096)
     // For this example we create a channel manually.
     let (tx, mut rx) = tokio::sync::mpsc::channel(256);
-    let audit_logger = doxa::audit::AuditLogger::from_sender(tx);
+    let audit = AuditLogger::from_sender(tx);
 
     // Drain audit events in the background (stand-in for SeaORM writer)
     tokio::spawn(async move {
@@ -390,34 +408,15 @@ async fn main() {
     });
 
     // ── Auth ──────────────────────────────────────────────────
-    let auth_state: Arc<AuthState<(), MyClaims>> = Arc::new(AuthState {
+    let auth = Arc::new(AuthState {
         validator: Arc::new(StubValidator),
         resolver: Arc::new(StubResolver),
         policy: Box::new(StubPolicy),
         audit: None, // AuditLayer handles it
     });
 
-    // ── Routes ────────────────────────────────────────────────
-    // Public routes — no auth, no audit
-    let public = OpenApiRouter::new().routes(routes!(healthcheck)).route(
-        "/favicon.ico",
-        axum::routing::get(|| async { StatusCode::NO_CONTENT }),
-    );
-
-    // Protected routes — auth + audit + capability enforcement
-    let protected = OpenApiRouter::new()
-        .routes(routes!(list_widgets, create_widget))
-        .routes(routes!(get_widget))
-        .layer(axum::middleware::from_fn(tag_mutations))
-        .layer_documented(
-            AuthLayer::new(auth_state)
-                .with_scheme_name("bearer")
-                .with_capability_checker(Arc::new(AllowAll)),
-        )
-        .layer(AuditLayer::new(audit_logger));
-
-    // ── Docs ──────────────────────────────────────────────────
-    let (router, openapi) = public.merge(protected).split_for_parts();
+    // ── Routes and docs ───────────────────────────────────────
+    let (router, openapi) = doxa::app(&AppState { auth, audit }).split_for_parts();
 
     let api_doc = ApiDocBuilder::new()
         .title("doxa Full Example")

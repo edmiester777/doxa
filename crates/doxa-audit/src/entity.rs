@@ -21,16 +21,16 @@ pub mod doxa_audit_log {
         #[sea_orm(column_type = "String(StringLen::N(255))")]
         pub action: String,
         pub outcome: Outcome,
+        /// A snapshot, not a foreign key. `None` when single-tenant or before authentication.
+        #[sea_orm(column_type = "String(StringLen::N(255))", nullable)]
+        pub tenant_id: Option<String>,
         /// JWT `sub` claim of the actor.
         #[sea_orm(column_type = "String(StringLen::N(255))", nullable)]
         pub actor_sub: Option<String>,
         /// Snapshot of the actor's roles at event time (not a live FK).
         #[sea_orm(column_type = "JsonBinary", nullable)]
         pub actor_roles: Option<serde_json::Value>,
-        /// Consumer-defined identity attributes (tenant id, project id,
-        /// department, …). Opaque JSON — the library has no opinion on
-        /// the shape. Query with JSON operators (`actor_attrs->>'key'`)
-        /// when filtering by tenant.
+        /// Consumer-defined identity attributes, opaque JSON.
         #[sea_orm(column_type = "JsonBinary")]
         pub actor_attrs: serde_json::Value,
         /// Resource type name — `document`, `role`, `connection`, etc.

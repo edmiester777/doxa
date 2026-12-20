@@ -1,21 +1,5 @@
-//! Authenticated caller context injected into request extensions.
-//!
-//! [`AuthContext`] is injected into axum request extensions by the auth
-//! middleware. It carries the caller's resolved claims ([`Claims`]), a
-//! domain-specific resolved session of type `S`, and an optional admin
-//! flag. Handlers and extractors read this to enforce access control.
-//!
-//! `AuthContext` is generic over **two** type parameters:
-//!
-//! - `S` — the resolved session output produced by
-//!   [`Policy<S>`](doxa_policy::Policy). Consumers choose whatever session
-//!   shape their service needs (a query-engine `SessionConfig`, a rate-limit
-//!   token, an OAuth scope set, …). `S = ()` is a reasonable default for
-//!   services that don't need a session beyond the identity.
-//! - `C` — the consumer-defined claim type implementing [`Claims`]. Deployments
-//!   own the full claim vocabulary; the library only reads the trait methods
-//!   (`sub`, `scope`, `roles`, `audit_attrs`) and never inspects the concrete
-//!   type.
+//! [`AuthContext`]: the caller's claims `C` and the session `S` their
+//! [`Policy<S>`](doxa_policy::Policy) resolved, put in request extensions by the auth middleware.
 
 use crate::claims::Claims;
 
@@ -35,9 +19,6 @@ pub struct AuthContext<S, C: Claims> {
     /// whatever per-request authorization state the consumer's extension
     /// produces.
     pub session: S,
-    /// Convenience flag mirroring whatever the policy considered to be
-    /// "admin" — extensions that don't model admin can leave this `false`.
-    pub is_admin: bool,
 }
 
 /// Type-erased capability-check context inserted into request extensions
@@ -53,6 +34,32 @@ pub struct CapabilityContext {
     pub tenant_id: Option<String>,
     /// Roles asserted for the caller.
     pub roles: Vec<String>,
+}
+
+/// Every guard allows it, any tenant or none; loaders stay tenant-confined and listings widen
+/// only through `Scoping::unscoped`. Set by the app's layer inside `AuthLayer`.
+///
+/// ```ignore
+/// async fn admins(mut req: Request, next: Next) -> Response {
+///     match role_of(&req) {
+///         Some("sysadmin") => { req.extensions_mut().insert(doxa::auth::SuperAdmin); }
+///         Some("tadmin") => { req.extensions_mut().insert(doxa::auth::TenantAdmin); }
+///         _ => {}
+///     }
+///     next.run(req).await
+/// }
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SuperAdmin;
+
+/// Marks the caller unrestricted within their own tenant: Cedar is never asked, but tenant and
+/// owner confinement still apply, and a caller with no tenant is refused. Set as [`SuperAdmin`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TenantAdmin;
+
+/// `Claims::scope`'s contract: no scope refuses every check, except for a super admin.
+pub(crate) fn unscoped(tenant: Option<&str>, extensions: &http::Extensions) -> bool {
+    tenant.is_none() && extensions.get::<SuperAdmin>().is_none()
 }
 
 impl<S, C: Claims> AuthContext<S, C> {
@@ -72,13 +79,6 @@ impl<S, C: Claims> AuthContext<S, C> {
     pub fn tenant_id(&self) -> Option<&str> {
         self.claims.scope()
     }
-
-    /// Policy scope, falling back to the literal string `"default"` when
-    /// the caller has no scope. Convenience accessor for legacy code
-    /// paths that need a non-optional tenant string.
-    pub fn company_id(&self) -> &str {
-        self.tenant_id().unwrap_or("default")
-    }
 }
 
 #[cfg(test)]
@@ -86,7 +86,7 @@ mod tests {
     use super::*;
     use crate::claims::OidcClaims;
 
-    fn ctx(roles: Vec<&str>, is_admin: bool, scope: Option<&str>) -> AuthContext<(), OidcClaims> {
+    fn ctx(roles: Vec<&str>, scope: Option<&str>) -> AuthContext<(), OidcClaims> {
         AuthContext {
             claims: OidcClaims {
                 sub: "alice".to_string(),
@@ -94,29 +94,31 @@ mod tests {
                 roles: roles.into_iter().map(String::from).collect(),
             },
             session: (),
-            is_admin,
         }
     }
 
     #[test]
     fn accessors_forward_to_claims() {
-        let c = ctx(vec!["viewer", "editor"], false, Some("acme"));
+        let c = ctx(vec!["viewer", "editor"], Some("acme"));
         assert_eq!(c.actor_subject(), Some("alice"));
         assert_eq!(c.tenant_id(), Some("acme"));
         assert_eq!(c.roles(), &["viewer".to_string(), "editor".to_string()]);
-        assert!(!c.is_admin);
     }
 
     #[test]
-    fn is_admin_flag_is_independent_of_claims() {
-        let c = ctx(vec!["root"], true, Some("acme"));
-        assert!(c.is_admin);
-    }
-
-    #[test]
-    fn company_id_falls_back_to_default_when_scope_missing() {
-        let c = ctx(vec!["viewer"], false, None);
+    fn a_caller_without_a_scope_has_no_tenant() {
+        let c = ctx(vec!["viewer"], None);
         assert!(c.tenant_id().is_none());
-        assert_eq!(c.company_id(), "default");
+    }
+
+    #[test]
+    fn only_a_super_admin_waives_the_scope() {
+        let mut extensions = http::Extensions::new();
+        assert!(unscoped(None, &extensions));
+        assert!(!unscoped(Some("acme"), &extensions));
+        extensions.insert(TenantAdmin);
+        assert!(unscoped(None, &extensions), "a tenant admin needs a tenant");
+        extensions.insert(SuperAdmin);
+        assert!(!unscoped(None, &extensions));
     }
 }
