@@ -193,15 +193,6 @@ async fn the_bare_form_authorizes_through_the_route_macro() {
 
 // ---- and the guard documents itself -----------------------------------------
 
-fn inline(
-    params: Vec<impl doxa::__private::Slot<Item = utoipa::openapi::path::Parameter>>,
-) -> Vec<utoipa::openapi::path::Parameter> {
-    params
-        .into_iter()
-        .filter_map(doxa::__private::Slot::into_inline)
-        .collect()
-}
-
 /// The path parameter's schema comes from the key, not the template.
 #[test]
 fn the_instance_form_documents_its_key() {
@@ -212,7 +203,7 @@ fn the_instance_form_documents_its_key() {
         utoipa::openapi::path::HttpMethod::Get,
     );
 
-    let params = inline(op.parameters.expect("the key is declared"));
+    let params = op.parameters.expect("the key is declared");
     assert_eq!(params.len(), 1);
     assert_eq!(params[0].name, "id");
     assert_eq!(
@@ -232,7 +223,7 @@ fn a_named_segment_documents_the_segment_it_names() {
         utoipa::openapi::path::HttpMethod::Delete,
     );
 
-    let params = inline(op.parameters.expect("the key is declared"));
+    let params = op.parameters.expect("the key is declared");
     assert_eq!(params.len(), 1, "only the key segment, not every parameter");
     assert_eq!(params[0].name, "id");
 }
@@ -544,7 +535,7 @@ fn a_composite_key_documents_every_segment() {
         utoipa::openapi::path::HttpMethod::Get,
     );
 
-    let params = inline(op.parameters.expect("both segments are declared"));
+    let params = op.parameters.expect("both segments are declared");
     let named: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
     assert_eq!(named, ["fid", "id"]);
 

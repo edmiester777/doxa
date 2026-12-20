@@ -16,7 +16,6 @@ use serde::de::value::UnitDeserializer;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 
-use doxa_docs::__private::Slot;
 use doxa_policy::{
     AuthError, Capability, CapabilityChecker, Capable, PolicyResource, ResourceEntity, ResourceId,
 };
@@ -2105,9 +2104,7 @@ impl<T: Subject> doxa::DocPathParams for Granted<T> {
                 .description(Some(description))
                 .schema(Some(segment_schema(*kind)))
                 .build();
-            op.parameters
-                .get_or_insert_with(Vec::new)
-                .push(Slot::hold(param));
+            op.parameters.get_or_insert_with(Vec::new).push(param);
         }
     }
 }

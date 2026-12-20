@@ -10,7 +10,6 @@
 //! callers that hold an [`utoipa::openapi::OpenApi`] directly, by
 //! calling [`apply_contribution`] explicitly.
 
-use crate::slot::Slot;
 use utoipa::openapi::content::Content;
 use utoipa::openapi::path::{Operation, ParameterIn};
 use utoipa::openapi::response::{Response, ResponseBuilder};
@@ -509,7 +508,7 @@ pub(crate) fn reserved_header_parameters(
 
     for (path, path_item) in &doc.paths.paths {
         for (method, op) in path_item_operations_named(path_item) {
-            for param in op.parameters.iter().flatten().filter_map(Slot::inline) {
+            for param in op.parameters.iter().flatten() {
                 if !matches!(param.parameter_in, ParameterIn::Header) {
                     continue;
                 }
@@ -651,7 +650,7 @@ pub(crate) fn declare_stamped_scopes(doc: &mut utoipa::openapi::OpenApi) {
         let Some(wanted) = stamped.get(name) else {
             continue;
         };
-        let Some(SecurityScheme::OAuth2(oauth2)) = scheme.inline_mut() else {
+        let SecurityScheme::OAuth2(oauth2) = scheme else {
             continue;
         };
 
@@ -661,9 +660,6 @@ pub(crate) fn declare_stamped_scopes(doc: &mut utoipa::openapi::OpenApi) {
                 Flow::Password(f) => &mut f.scopes,
                 Flow::ClientCredentials(f) => &mut f.scopes,
                 Flow::AuthorizationCode(f) => &mut f.scopes,
-                // utoipa 6 adds a device flow that utoipa 5 can't name.
-                #[allow(unreachable_patterns)]
-                _ => continue,
             };
 
             // A declaration the consumer wrote wins over the description
@@ -724,10 +720,7 @@ mod tests {
         apply_contribution_to_operation(&mut op, &c);
 
         let params = op.parameters.expect("parameters set");
-        assert!(params
-            .iter()
-            .filter_map(Slot::inline)
-            .any(|p| p.name == "X-Request-Id"));
+        assert!(params.iter().any(|p| p.name == "X-Request-Id"));
         assert!(op.responses.responses.contains_key("401"));
         let security = op.security.expect("security set");
         assert_eq!(security.len(), 1);
@@ -815,7 +808,6 @@ mod tests {
         let content = resp
             .content
             .get("application/json")
-            .and_then(Slot::inline)
             .expect("application/json content present");
         match &content.schema {
             Some(RefOr::Ref(_)) => {}

@@ -44,7 +44,7 @@ doxa-policy = { workspace = true }
 doxa-audit = { workspace = true, optional = true, default-features = false }
 doxa-protected = { workspace = true }
 doxa-wire = { workspace = true }
-doxa-docs = { workspace = true, default-features = true, optional = true }
+doxa-docs = { workspace = true, features = ["docs-scalar", "macros", "trace"], optional = true }
 cedar-policy = { workspace = true }
 axum = { workspace = true, optional = true }
 http = { workspace = true }

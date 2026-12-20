@@ -57,7 +57,6 @@
 //!
 //! [`axum::response::sse::Event`]: https://docs.rs/axum/latest/axum/response/sse/struct.Event.html
 
-use crate::slot::Slot;
 use std::convert::Infallible;
 use std::marker::PhantomData;
 
@@ -92,11 +91,7 @@ pub(crate) fn mark_sse_response(op: &mut utoipa::openapi::path::Operation) {
     let RefOr::T(resp) = resp else {
         return;
     };
-    let Some(content) = resp
-        .content
-        .get_mut("text/event-stream")
-        .and_then(Slot::inline_mut)
-    else {
+    let Some(content) = resp.content.get_mut("text/event-stream") else {
         return;
     };
 

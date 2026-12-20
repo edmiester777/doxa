@@ -120,6 +120,7 @@ mod m20260723_000001_add_tenant_id {
 }
 
 mod m20260723_000002_add_audit_log_indexes {
+    use sea_orm::DbBackend;
     use sea_orm_migration::prelude::*;
 
     use crate::entity::doxa_audit_log::{Column, Entity};
@@ -198,26 +199,17 @@ mod m20260723_000002_add_audit_log_indexes {
         }
 
         async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-            for (name, _) in index_specs() {
-                manager
-                    .drop_index(
-                        Index::drop()
-                            .if_exists()
-                            .name(name)
-                            .table(Entity)
-                            .to_owned(),
-                    )
-                    .await?;
+            let names = index_specs().into_iter().map(|(name, _)| name);
+            for name in names.chain(["idx_doxa_audit_log_request_id"]) {
+                let mut stmt = Index::drop();
+                stmt.name(name).table(Entity);
+                // MySQL has no `DROP INDEX IF EXISTS`, and sea-query panics on it.
+                if manager.get_database_backend() != DbBackend::MySql {
+                    stmt.if_exists();
+                }
+                manager.drop_index(stmt).await?;
             }
-            manager
-                .drop_index(
-                    Index::drop()
-                        .if_exists()
-                        .name("idx_doxa_audit_log_request_id")
-                        .table(Entity)
-                        .to_owned(),
-                )
-                .await
+            Ok(())
         }
     }
 }
@@ -341,6 +333,25 @@ mod tests {
             .has_table("doxa_audit_log")
             .await
             .unwrap());
+    }
+
+    #[cfg(feature = "sqlx-mysql")]
+    #[tokio::test]
+    async fn indexes_roll_back_on_mysql() {
+        use sea_orm::{MockDatabase, MockExecResult};
+
+        let db = MockDatabase::new(DbBackend::MySql)
+            .append_exec_results(vec![MockExecResult::default(); EXPECTED_INDEXES.len()])
+            .into_connection();
+        m20260723_000002_add_audit_log_indexes::Migration
+            .down(&SchemaManager::new(&db))
+            .await
+            .expect("indexes dropped");
+
+        let log = format!("{:?}", db.into_transaction_log());
+        for index in EXPECTED_INDEXES {
+            assert!(log.contains(&format!("DROP INDEX `{index}` ON")), "{log}");
+        }
     }
 
     /// SQLite can't report index column order, so pin the Postgres DDL.

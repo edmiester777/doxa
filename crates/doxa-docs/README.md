@@ -53,6 +53,9 @@ fn app() -> axum::Router {
 |---------|---------|-------------|
 | `docs-scalar` | yes | Serves the Scalar UI from CDN (small HTML template, no binary overhead) |
 | `macros` | yes | Re-exports `doxa-macros` proc macros (`#[derive(ApiError)]`, `#[get]`, etc.) |
+| `proxy` | no | `proxy()`, which forwards a path prefix to another server |
+| `tls` | yes | Lets `proxy` reach an `https` server through reqwest's default TLS |
+| `native-tls` | no | Uses the platform's TLS instead |
 
 ## License
 

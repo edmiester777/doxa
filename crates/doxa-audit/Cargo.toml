@@ -37,6 +37,6 @@ chrono = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
-sea-orm = { workspace = true, features = ["runtime-tokio"] }
+sea-orm = { workspace = true, features = ["mock", "runtime-tokio"] }
 sea-orm-migration = { workspace = true, features = ["sqlx-sqlite"] }
 tokio = { workspace = true, features = ["full"] }

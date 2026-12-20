@@ -18,7 +18,7 @@ categories = ["web-programming::http-server", "development-tools"]
 # `src/ui/scalar.rs` for the default configuration (three-pane `modern`
 # layout, dark mode on, Scalar Agent / MCP integrations disabled). All
 # knobs are overridable via `ScalarConfig` on `MountOpts::scalar`.
-default = ["docs-scalar", "macros", "trace"]
+default = ["docs-scalar", "macros", "trace", "tls"]
 
 # Every mounted route runs under a `route` span: handler, route, tenant, path parameters.
 trace = []

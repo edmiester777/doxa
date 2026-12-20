@@ -3,7 +3,6 @@
 
 use std::collections::BTreeMap;
 
-use crate::slot::Slot;
 use utoipa::openapi::schema::{OneOf, Schema};
 use utoipa::openapi::{RefOr, Response};
 
@@ -35,11 +34,6 @@ fn merge_responses(outer: RefOr<Response>, inner: RefOr<Response>) -> RefOr<Resp
     for (media_type, inner_content) in inner_response.content {
         let Some(outer_content) = outer_response.content.get_mut(&media_type) else {
             outer_response.content.insert(media_type, inner_content);
-            continue;
-        };
-        let (Some(outer_content), Some(inner_content)) =
-            (outer_content.inline_mut(), inner_content.into_inline())
-        else {
             continue;
         };
 

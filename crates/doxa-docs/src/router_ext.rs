@@ -167,18 +167,10 @@ mod tests {
             .clone()
     }
 
-    use crate::slot::Slot;
-
     fn header_names(op: &utoipa::openapi::path::Operation) -> Vec<String> {
         op.parameters
             .as_ref()
-            .map(|params| {
-                params
-                    .iter()
-                    .filter_map(Slot::inline)
-                    .map(|p| p.name.clone())
-                    .collect()
-            })
+            .map(|params| params.iter().map(|p| p.name.clone()).collect())
             .unwrap_or_default()
     }
 

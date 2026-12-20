@@ -548,9 +548,7 @@ impl InferredAttrs {
         let arg_types_for_ops = self.arg_types.clone();
         let optional_body = self.optional_body.then(|| {
             quote! {
-                if let ::core::option::Option::Some(__body) =
-                    __op.request_body.as_mut().and_then(::doxa::__private::Slot::inline_mut)
-                {
+                if let ::core::option::Option::Some(__body) = __op.request_body.as_mut() {
                     __body.required = ::core::option::Option::Some(
                         ::doxa::__private::utoipa::openapi::Required::False,
                     );

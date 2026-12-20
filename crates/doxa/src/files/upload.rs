@@ -4,7 +4,6 @@ use std::sync::Arc;
 use axum::body::Bytes;
 use axum::extract::{FromRef, FromRequest, Request};
 use axum::http::header::CONTENT_TYPE;
-use doxa_docs::__private::Slot;
 use futures::{Stream, StreamExt};
 use multer::Field;
 use object_store::{
@@ -432,9 +431,7 @@ impl<B> doxa_docs::DocOperationContribution for Upload<B> {
 
 impl<B: Bucket> doxa_docs::DocRequestBody for Upload<B> {
     fn describe(op: &mut Operation) {
-        op.request_body = Some(Slot::hold(form_body(
-            [("file", B::DIRECTORIES)].into_iter(),
-        )));
+        op.request_body = Some(form_body([("file", B::DIRECTORIES)].into_iter()));
     }
 }
 
@@ -447,7 +444,7 @@ impl<F: UploadFields> doxa_docs::DocOperationContribution for Uploads<F> {
 impl<F: UploadFields> doxa_docs::DocRequestBody for Uploads<F> {
     fn describe(op: &mut Operation) {
         let fields = F::NAMES.iter().copied().zip(F::DIRECTORIES.iter().copied());
-        op.request_body = Some(Slot::hold(form_body(fields)));
+        op.request_body = Some(form_body(fields));
     }
 }
 
